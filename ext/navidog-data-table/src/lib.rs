@@ -1,5 +1,5 @@
 //! Custom Rust DataTable crate (`navidog-data-table`) synced from `longbridge/nsh`
-//! `nsh-base v0.10.0` (`292a3489fbffc1002c8f6b70df44212d704f5316`), extended with
+//! `nsh-base v0.11.1` (`9b9260cd8ce04e797729e424c6188f79715bce85`), extended with
 //! Navidog database spreadsheet capabilities. See `UPSTREAM.md` for delta tracking.
 
 pub mod cell_state;

@@ -174,14 +174,14 @@ navidog --version
 ### Prerequisites
 
 - **Rust** (stable toolchain, Rust Edition 2024)
-- **[`nsh` CLI](https://nsh.dev)** pinned to `v0.11.0`:
+- **[`nsh` CLI](https://nsh.dev)** pinned to `v0.11.1`:
   - macOS / Linux:
     ```bash
-    curl -fsSL https://nsh.dev/install.sh | NSH_VERSION="v0.11.0" sh
+    curl -fsSL https://nsh.dev/install.sh | NSH_VERSION="v0.11.1" sh
     ```
   - Windows (PowerShell):
     ```powershell
-    $env:NSH_VERSION = "v0.11.0"; irm https://nsh.dev/install.ps1 | iex
+    $env:NSH_VERSION = "v0.11.1"; irm https://nsh.dev/install.ps1 | iex
     ```
 - **Linux only** (GTK4 & D-Bus headers):
   ```bash

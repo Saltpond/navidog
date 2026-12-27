@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### ⚡ Improvements
+
+- Build against Native Shell 0.11.1 and sync `navidog-data-table` with upstream `nsh-base` 0.11.1 improvements (proportional scrollbar projection, single-line break folding, Shift-wheel horizontal scrolling, column-update cell refreshes, and focus handling).
+
 ## 0.1.0-alpha.3 - 2026-12-25
 
 ### ✨ New Features
