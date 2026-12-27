@@ -33,6 +33,34 @@ import {
   parseRedisDbIndex,
   type RedisKeyTreeMeta,
 } from "./src/features/redis/redisUtils";
+import {
+  createFilterRow,
+  decodeColumnOption,
+  encodeColumnOption,
+  encodeRealColumnOption,
+  insertRowAfter,
+  isRawSqlRow,
+  isUnaryOperator,
+  RAW_SQL_OPTION_VALUE,
+  removeRowById,
+  rowsToNativeConditions,
+  rowToNativeCondition,
+  stepActiveRowId,
+  TABLEPLUS_OPERATORS,
+  validateFilterRow,
+  validateFilterRows,
+} from "./src/features/table-viewer/filterModel";
+import {
+  buildTableFilterKey,
+  deserializeFilterRows,
+  flushTableFiltersPersist,
+  getSavedTableFilter,
+  hydrateTableFilters,
+  resetTableFiltersCacheForTest,
+  saveTableFilter,
+  serializeFilterRows,
+  TABLE_FILTER_STORAGE_KEY,
+} from "./src/features/table-viewer/filterStore";
 
 function assert(cond: unknown, msg: string): void {
   if (!cond) throw new Error(`Assertion failed: ${msg}`);
@@ -1192,6 +1220,206 @@ test("parents password prompt to detached window when triggered from a detached 
     lastFocusedWindowId.set(prevFocused);
   }
 });
+
+test("TablePlus filter model supports default Raw SQL, extended operators, validation, and safe column names", () => {
+  assert(
+    TABLEPLUS_OPERATORS.some((o) => o.value === "containsCi" && o.labelKey === "grid.op_contains_ci") &&
+      TABLEPLUS_OPERATORS.some((o) => o.value === "notIn") &&
+      TABLEPLUS_OPERATORS.some((o) => o.value === "between"),
+    "operator list should expose localized TablePlus operators",
+  );
+  assert(isUnaryOperator("isNull") && isUnaryOperator("isNotNull"), "null checks must be unary");
+  assert(!isUnaryOperator("contains"), "contains must take a value");
+
+  // Default row must start in Raw SQL mode
+  const defaultRow = createFilterRow();
+  assert(isRawSqlRow(defaultRow), "default filter row should be Raw SQL mode");
+  assert(encodeColumnOption(defaultRow) === RAW_SQL_OPTION_VALUE, "Raw SQL option encoding mismatch");
+
+  // A real column named `__raw_sql__` must remain a normal column filter, never Raw SQL
+  const realCollisionCol = createFilterRow({
+    mode: "column",
+    column: "__raw_sql__",
+    operator: "eq",
+    value: "abc",
+  });
+  assert(!isRawSqlRow(realCollisionCol), "real __raw_sql__ column must not be treated as Raw SQL");
+  assert(
+    encodeColumnOption(realCollisionCol) === encodeRealColumnOption("__raw_sql__") &&
+      decodeColumnOption(encodeRealColumnOption("__raw_sql__")).mode === "column",
+    "column encoding should distinguish real __raw_sql__ column from Raw SQL mode",
+  );
+  assert(
+    rowToNativeCondition(realCollisionCol)?.column === "__raw_sql__" &&
+      rowToNativeCondition(realCollisionCol)?.operator === "eq",
+    "real __raw_sql__ column should produce a structured eq condition",
+  );
+
+  // Leading/trailing whitespace in column names must be preserved verbatim
+  const spacedCol = createFilterRow({
+    mode: "column",
+    column: " code ",
+    operator: "eq",
+    value: "42",
+  });
+  assert(
+    rowToNativeCondition(spacedCol)?.column === " code ",
+    "column names with leading/trailing spaces must be preserved verbatim",
+  );
+
+  // BETWEEN validation rejects incomplete bounds instead of silently dropping the filter
+  assert(
+    validateFilterRow(createFilterRow({ mode: "column", column: "id", operator: "between", value: ", 5" })) ===
+      "invalid_between",
+    "leading-comma BETWEEN should fail validation",
+  );
+  assert(
+    validateFilterRow(createFilterRow({ mode: "column", column: "id", operator: "between", value: "5, " })) ===
+      "invalid_between",
+    "trailing-comma BETWEEN should fail validation",
+  );
+  assert(
+    validateFilterRow(createFilterRow({ mode: "column", column: "id", operator: "between", value: "1, 5" })) === null,
+    "valid comma BETWEEN should pass validation",
+  );
+  assert(
+    validateFilterRow(
+      createFilterRow({ mode: "column", column: "id", operator: "between", value: "1 AND 5" }),
+    ) === null,
+    "valid AND BETWEEN should pass validation",
+  );
+  assert(
+    validateFilterRows([
+      createFilterRow({ mode: "column", column: "id", operator: "between", value: ", 5", enabled: false }),
+    ]) === null,
+    "disabled rows should not block validation",
+  );
+
+  const r1 = createFilterRow({ mode: "column", column: "relname", operator: "contains", value: "stats" });
+  const r2 = createFilterRow({ mode: "column", column: "relnamespace", operator: "eq", value: "11" });
+  const r3 = createFilterRow({ mode: "rawSql", value: "reltuples > 0" });
+  const r4 = createFilterRow({ mode: "rawSql", value: "   " });
+  const r5 = createFilterRow({ mode: "column", column: "relacl", operator: "isNull", value: "ignored" });
+  const r6 = createFilterRow({ mode: "column", column: "disabled_col", operator: "eq", value: "x", enabled: false });
+
+  assert(rowToNativeCondition(r4) === null, "blank Raw SQL row should be omitted");
+  assert(
+    rowToNativeCondition(r5)?.value === null && rowToNativeCondition(r5)?.operator === "isNull",
+    "unary operator should drop value",
+  );
+
+  const native = rowsToNativeConditions([r1, r2, r3, r4, r5, r6]);
+  assert(native.length === 4, `expected 4 active conditions, got ${native.length}`);
+  assert(native[0]?.column === "relname" && native[0]?.operator === "contains", "row 1 mismatch");
+  assert(native[1]?.column === "relnamespace" && native[1]?.value === "11", "row 2 mismatch");
+  assert(
+    native[2]?.operator === "rawSql" && native[2]?.value === "reltuples > 0",
+    "Raw SQL row should map to rawSql operator",
+  );
+  assert(native[3]?.operator === "isNull" && native[3]?.value === null, "IS NULL row mismatch");
+
+  // Inserting after a Raw SQL row inherits Raw SQL mode; inserting after a column picks defaultColumn
+  const insRaw = insertRowAfter([r1, r3], r3.id, "relname");
+  assert(insRaw.rows.length === 3 && isRawSqlRow(insRaw.inserted), "should inherit Raw SQL mode");
+  const insCol = insertRowAfter([r1, r3], r1.id, "relnamespace");
+  assert(
+    insCol.rows[1]?.id === insCol.inserted.id && insCol.inserted.column === "relnamespace",
+    "should insert directly after anchor row with default column",
+  );
+
+  // Removing rows and resetting the last remaining row back to Raw SQL
+  const remMid = removeRowById(insCol.rows, insCol.inserted.id);
+  assert(remMid.rows.length === 2 && !remMid.wasResetLast, "removing middle row should shrink list");
+  const remLast = removeRowById([r1], r1.id);
+  assert(
+    remLast.rows.length === 1 &&
+      remLast.wasResetLast &&
+      isRawSqlRow(remLast.rows[0]!) &&
+      remLast.rows[0]?.value === "",
+    "removing last row should reset to a clean empty Raw SQL row",
+  );
+
+  // Up / Down navigation clamps cleanly
+  assert(stepActiveRowId([r1, r2, r3], r2.id, -1) === r1.id, "step up should move to previous row");
+  assert(stepActiveRowId([r1, r2, r3], r1.id, -1) === r1.id, "step up should clamp at top");
+  assert(stepActiveRowId([r1, r2, r3], r2.id, 1) === r3.id, "step down should move to next row");
+  assert(stepActiveRowId([r1, r2, r3], r3.id, 1) === r3.id, "step down should clamp at bottom");
+});
+
+test("persists per-table filters across tab reopen and app restart via Storage", async () => {
+  const { Storage } = await import("nsh");
+  const prevRaw = await Storage.getItem(TABLE_FILTER_STORAGE_KEY);
+  try {
+    await Storage.removeItem(TABLE_FILTER_STORAGE_KEY);
+    resetTableFiltersCacheForTest();
+    await hydrateTableFilters();
+
+    const key = buildTableFilterKey("conn-1", "app_db", "public", "users");
+    const rows = [
+      createFilterRow({ mode: "rawSql", value: "active = true", enabled: true }),
+      createFilterRow({
+        mode: "column",
+        column: "email",
+        operator: "contains",
+        value: "@navidog.dev",
+        enabled: false,
+      }),
+    ];
+    saveTableFilter(key, {
+      open: true,
+      combinator: "or",
+      rows: serializeFilterRows(rows),
+      appliedConditions: [{ column: "", operator: "rawSql", value: "active = true" }],
+      appliedCombinator: "or",
+    });
+
+    // Immediate in-memory restore (tab close & reopen within same session)
+    const inSession = getSavedTableFilter(key);
+    assert(inSession !== null, "saved filter should be available immediately for tab reopen");
+    assert(inSession!.combinator === "or" && inSession!.rows.length === 2, "in-session rows mismatch");
+
+    // Flush and simulate full app restart by resetting memory cache and re-hydrating from Storage
+    await flushTableFiltersPersist();
+    resetTableFiltersCacheForTest();
+    assert(getSavedTableFilter(key) === null, "cache should be empty before re-hydration");
+    await hydrateTableFilters();
+
+    const afterRestart = getSavedTableFilter(key);
+    assert(afterRestart !== null, "saved filter should survive app restart");
+    assert(afterRestart!.combinator === "or", "combinator should persist");
+    assert(
+      afterRestart!.appliedConditions.length === 1 &&
+        afterRestart!.appliedConditions[0]?.value === "active = true",
+      "applied conditions should persist",
+    );
+    const restoredRows = deserializeFilterRows(afterRestart!.rows);
+    assert(
+      restoredRows.length === 2 &&
+        restoredRows[0]?.mode === "rawSql" &&
+        restoredRows[0]?.value === "active = true" &&
+        restoredRows[1]?.mode === "column" &&
+        restoredRows[1]?.column === "email" &&
+        restoredRows[1]?.enabled === false,
+      "restored rows should preserve mode, column, operator, value, and enabled flag",
+    );
+
+    // Clearing back to pristine default removes the stored entry
+    saveTableFilter(key, {
+      open: true,
+      combinator: "and",
+      rows: serializeFilterRows([createFilterRow({ mode: "rawSql" })]),
+      appliedConditions: [],
+      appliedCombinator: "and",
+    });
+    await flushTableFiltersPersist();
+    assert(getSavedTableFilter(key) === null, "pristine filter should be pruned from store");
+  } finally {
+    resetTableFiltersCacheForTest();
+    if (prevRaw != null) await Storage.setItem(TABLE_FILTER_STORAGE_KEY, prevRaw);
+    else await Storage.removeItem(TABLE_FILTER_STORAGE_KEY);
+  }
+});
+
 
 
 
