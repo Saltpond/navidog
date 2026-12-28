@@ -42,8 +42,10 @@ import {
   mainActiveConnectionId,
   mainActiveDatabase,
   mainActiveSchema,
+  openedDbKey,
   openTabInSession,
   removeConnectionFromAllSessions,
+  switchActiveDatabaseInSession,
   type WorkspaceSession,
 } from "./workspaceSessions";
 
@@ -755,6 +757,7 @@ export async function openDatabaseInSession(
   schema?: string | null,
 ): Promise<void> {
   const cfg = getConnectionById(connectionId);
+  switchActiveDatabaseInSession(session, openedDbKey(connectionId, database));
   session.activeConnectionId.set(connectionId);
   session.activeDatabase.set(database);
   if (!cfg) return;

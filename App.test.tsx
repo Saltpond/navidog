@@ -128,26 +128,47 @@ test("opens Open Connection picker from toolbar and isolates multi-window worksp
     addOpenedDatabaseToSession,
     allocateWorkspaceForConnectionManager,
     closeExtraWorkspaceSession,
+    closeOtherOpenedDatabasesInSession,
     extraWorkspaceSessions,
     mainWorkspaceSession,
+    moveOpenedDatabaseToNewWindow,
     openedDbKey,
+    openTabInSession,
     removeOpenedDatabaseFromSession,
+    switchActiveDatabaseInSession,
   } = await import("./src/stores/workspaceSessions");
 
   const prevOpened = mainWorkspaceSession.openedDatabases();
   const prevConn = mainWorkspaceSession.activeConnectionId();
+  const prevDb = mainWorkspaceSession.activeDatabase();
+  const prevTabs = mainWorkspaceSession.tabsById();
+  const prevActiveTab = mainWorkspaceSession.activeTabId();
+  const prevLayout = mainWorkspaceSession.dockLayout();
+  const prevActiveDbKey = mainWorkspaceSession.activeDbKey;
   const prevMainOpen = mainWindowOpen();
   try {
     mainWindowOpen.set(true);
-    addOpenedDatabaseToSession(mainWorkspaceSession, {
-      connectionId: "conn-a",
-      database: "app_db",
-    });
+    const keyA = openedDbKey("conn-a", "app_db");
+    const keyB = openedDbKey("conn-a", "analytics_db");
+    addOpenedDatabaseToSession(mainWorkspaceSession, { connectionId: "conn-a", database: "app_db" });
+    switchActiveDatabaseInSession(mainWorkspaceSession, keyA);
     mainWorkspaceSession.activeConnectionId.set("conn-a");
+    mainWorkspaceSession.activeDatabase.set("app_db");
     assert(
       mainWorkspaceSession.openedDatabases().length === 1,
       "single opened DB should keep openedDatabases length at 1 (rail hidden)",
     );
+
+    // Open a tab under app_db
+    openTabInSession(mainWorkspaceSession, {
+      id: "tab-app-orders",
+      kind: "table",
+      title: "orders",
+      connectionId: "conn-a",
+      database: "app_db",
+      objectName: "orders",
+    });
+    assert("tab-app-orders" in mainWorkspaceSession.tabsById(), "orders tab should exist in app_db");
 
     // Opening another connection via Connection Manager allocates a new independent workspace window
     const second = allocateWorkspaceForConnectionManager(true);
@@ -156,25 +177,79 @@ test("opens Open Connection picker from toolbar and isolates multi-window worksp
       extraWorkspaceSessions().some((s) => s.windowId === second.windowId),
       "new workspace session should be registered",
     );
+    closeExtraWorkspaceSession(second.windowId);
 
-    // Adding a second DB in main enables the rail (>=2); removing it returns to 1
+    // Adding a second DB in main enables the rail (>=2) and isolates its center tabs
     addOpenedDatabaseToSession(mainWorkspaceSession, {
       connectionId: "conn-a",
       database: "analytics_db",
     });
+    switchActiveDatabaseInSession(mainWorkspaceSession, keyB);
+    mainWorkspaceSession.activeDatabase.set("analytics_db");
     assert(
       mainWorkspaceSession.openedDatabases().length === 2,
       "opening second DB should grow openedDatabases to 2 (rail visible)",
     );
-    removeOpenedDatabaseFromSession(mainWorkspaceSession, openedDbKey("conn-a", "analytics_db"));
+    assert(
+      !("tab-app-orders" in mainWorkspaceSession.tabsById()),
+      "switching to analytics_db must hide app_db tabs",
+    );
+    openTabInSession(mainWorkspaceSession, {
+      id: "tab-analytics-metrics",
+      kind: "table",
+      title: "metrics",
+      connectionId: "conn-a",
+      database: "analytics_db",
+      objectName: "metrics",
+    });
+
+    // Switching back to app_db restores its orders tab and hides metrics
+    switchActiveDatabaseInSession(mainWorkspaceSession, keyA);
+    mainWorkspaceSession.activeDatabase.set("app_db");
+    assert(
+      "tab-app-orders" in mainWorkspaceSession.tabsById() &&
+        !("tab-analytics-metrics" in mainWorkspaceSession.tabsById()),
+      "switching back to app_db must restore only app_db tabs",
+    );
+
+    // Moving analytics_db to a new independent window carries its metrics tab and leaves app_db in main
+    const detachedDbSession = moveOpenedDatabaseToNewWindow(mainWorkspaceSession, keyB);
+    assert(detachedDbSession !== null, "moveOpenedDatabaseToNewWindow should create a new session");
+    assert(
+      "tab-analytics-metrics" in detachedDbSession!.tabsById(),
+      "new window should inherit analytics_db open tabs",
+    );
     assert(
       mainWorkspaceSession.openedDatabases().length === 1,
-      "removing second DB should return openedDatabases to 1",
+      "moving second DB out should return main openedDatabases to 1 (rail hidden)",
     );
-    closeExtraWorkspaceSession(second.windowId);
+    assert(
+      "tab-app-orders" in mainWorkspaceSession.tabsById(),
+      "main window should retain app_db tabs",
+    );
+    closeExtraWorkspaceSession(detachedDbSession!.windowId);
+
+    // Close Other Connections keeps only the targeted DB
+    addOpenedDatabaseToSession(mainWorkspaceSession, {
+      connectionId: "conn-a",
+      database: "analytics_db",
+    });
+    closeOtherOpenedDatabasesInSession(mainWorkspaceSession, keyA);
+    assert(
+      mainWorkspaceSession.openedDatabases().length === 1 &&
+        mainWorkspaceSession.openedDatabases()[0].key === keyA,
+      "closeOtherOpenedDatabasesInSession should keep only app_db",
+    );
+    removeOpenedDatabaseFromSession(mainWorkspaceSession, keyA);
   } finally {
+    mainWorkspaceSession.dbSnapshots.clear();
+    mainWorkspaceSession.activeDbKey = prevActiveDbKey;
     mainWorkspaceSession.openedDatabases.set(prevOpened);
     mainWorkspaceSession.activeConnectionId.set(prevConn);
+    mainWorkspaceSession.activeDatabase.set(prevDb);
+    mainWorkspaceSession.tabsById.set(prevTabs);
+    mainWorkspaceSession.activeTabId.set(prevActiveTab);
+    mainWorkspaceSession.dockLayout.set(prevLayout);
     mainWindowOpen.set(prevMainOpen);
   }
 });

@@ -1,5 +1,6 @@
 import { computed, effect, platform, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton, type TreeEntry } from "nsh/base";
+import { isAvailable as desktopAvailable } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import {
   AppTooltip,
@@ -49,10 +50,13 @@ import {
 } from "../../stores/connections";
 import { openConnectionManager } from "../../stores/workspace";
 import {
+  closeOtherOpenedDatabasesInSession,
   mainWorkspaceSession,
+  moveOpenedDatabaseToNewWindow,
   openedDbKey,
   openTabInSession,
   removeOpenedDatabaseFromSession,
+  switchActiveDatabaseInSession,
   type WorkspaceSession,
 } from "../../stores/workspaceSessions";
 import { openCreateDatabaseDialog, openCreateSchemaDialog } from "../maintenance/MaintenanceView";
@@ -242,12 +246,26 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
     entryKey: string,
     pos: { x: number; y: number },
   ) => {
+    const hasOthers = session.openedDatabases().length > 1;
     showContextMenu(
       [
         {
-          label: t("connection_manager.remove_from_workspace"),
+          label: t("connection_manager.close_connection"),
           onSelect: () => removeOpenedDatabaseFromSession(session, entryKey),
         },
+        {
+          label: t("connection_manager.close_other_connections"),
+          disabled: !hasOthers,
+          onSelect: () => closeOtherOpenedDatabasesInSession(session, entryKey),
+        },
+        desktopAvailable
+          ? {
+              label: t("connection_manager.move_db_to_new_window"),
+              onSelect: () => {
+                moveOpenedDatabaseToNewWindow(session, entryKey);
+              },
+            }
+          : null,
         { type: "separator" },
         {
           label: t("connection_manager.open_connection_title"),
@@ -523,6 +541,7 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
                       onPress={() => {
                         if (entryConn) selectConnectionInspector(entryConn);
                         if (entryConn?.dialect === "redis") {
+                          switchActiveDatabaseInSession(session, opened.key);
                           session.activeConnectionId.set(opened.connectionId);
                           session.activeDatabase.set(opened.database);
                           openRedisBrowserTab(opened.connectionId, parseRedisDbIndex(opened.database));

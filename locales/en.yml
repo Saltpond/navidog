@@ -378,6 +378,9 @@ connection_manager:
   open_database_search: Search for database…
   new_ellipsis: New…
   remove_from_workspace: Close Database in Window
+  close_connection: Close Connection
+  close_other_connections: Close Other Connections
+  move_db_to_new_window: Move Tab to New Window
   already_opened_badge: Open
 
 objects:

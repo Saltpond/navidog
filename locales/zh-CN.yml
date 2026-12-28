@@ -378,6 +378,9 @@ connection_manager:
   open_database_search: 查找数据库…
   new_ellipsis: 新建…
   remove_from_workspace: 从当前窗口关闭此库
+  close_connection: 关闭连接
+  close_other_connections: 关闭其他连接
+  move_db_to_new_window: 移到新窗口
   already_opened_badge: 已打开
 
 objects:
