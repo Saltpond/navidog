@@ -66,8 +66,121 @@ function assert(cond: unknown, msg: string): void {
   if (!cond) throw new Error(`Assertion failed: ${msg}`);
 }
 
-test("renders Navicat-aligned shell with pinned Objects tab and opens native Settings window", async () => {
+/** Opens App.tsx and enters the main workspace window from the startup Connection Manager. */
+async function openMainWorkspace(
+  options: Parameters<typeof open>[1] = { width: 1280, height: 800, platform: "macos" },
+) {
+  const app = await open("./App.tsx", options);
+  await app.waitUntil(() => app.windowIds().includes("connection-manager"));
+  await app.waitFor("id:conn-manager-open-workspace");
+  await app.press("id:conn-manager-open-workspace");
+  await app.waitUntil(() => app.windowIds().includes("main"));
+  return app;
+}
+
+test("opens standalone Connection Manager on startup, supports Cmd+N and startup behavior setting", async () => {
   const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
+  await app.waitUntil(() => app.windowIds().includes("connection-manager"));
+  await app.waitFor("id:connection-manager-window");
+  assert(
+    !app.windowIds().includes("main"),
+    `expected main window closed on default startup, got ${app.windowIds().join(",")}`,
+  );
+
+  // Switch between Connections and Recent tabs in the left brand rail
+  await app.press("id:conn-manager-tab-recent");
+  await app.waitFor("No recent connections");
+  await app.press("id:conn-manager-tab-connections");
+
+  // Enter the main workspace window; left sidebar no longer lists disconnected connections
+  await app.press("id:conn-manager-open-workspace");
+  await app.waitUntil(() => app.windowIds().includes("main"));
+  await app.waitUntil(() => !app.windowIds().includes("connection-manager"));
+  await app.waitFor("Welcome to Navidog");
+  await app.waitFor("No Active Connection");
+
+  // Cmd+N re-opens the standalone Connection Manager window
+  await app.keyboard.press("meta+n");
+  await app.waitUntil(() => app.windowIds().includes("connection-manager"));
+  await app.waitFor("id:connection-manager-window");
+
+  // Open Settings from Connection Manager and verify Startup Behavior option
+  await app.press("Settings…");
+  await app.waitUntil(() => app.windowIds().includes("settings"));
+  await app.waitFor("On Startup");
+  await app.waitFor("Open Connection Manager");
+});
+
+test("opens Open Connection picker from toolbar and isolates multi-window workspace sessions", async () => {
+  const app = await openMainWorkspace();
+  await app.waitFor("Welcome to Navidog");
+
+  // Toolbar Open Connection button opens the TablePlus-style picker modal
+  await app.press("id:titlebar-open-connection-btn");
+  await app.waitFor("id:open-connection-picker");
+  await app.waitFor("Open Connection");
+  await app.press("Cancel");
+  await app.waitUntil(() => app.layout("id:open-connection-picker") === null);
+
+  // Verify workspace session isolation & rail visibility rules (hidden for <=1 DB, visible for >=2 DBs)
+  const { mainWindowOpen } = await import("./src/stores/workspace");
+  const {
+    addOpenedDatabaseToSession,
+    allocateWorkspaceForConnectionManager,
+    closeExtraWorkspaceSession,
+    extraWorkspaceSessions,
+    mainWorkspaceSession,
+    openedDbKey,
+    removeOpenedDatabaseFromSession,
+  } = await import("./src/stores/workspaceSessions");
+
+  const prevOpened = mainWorkspaceSession.openedDatabases();
+  const prevConn = mainWorkspaceSession.activeConnectionId();
+  const prevMainOpen = mainWindowOpen();
+  try {
+    mainWindowOpen.set(true);
+    addOpenedDatabaseToSession(mainWorkspaceSession, {
+      connectionId: "conn-a",
+      database: "app_db",
+    });
+    mainWorkspaceSession.activeConnectionId.set("conn-a");
+    assert(
+      mainWorkspaceSession.openedDatabases().length === 1,
+      "single opened DB should keep openedDatabases length at 1 (rail hidden)",
+    );
+
+    // Opening another connection via Connection Manager allocates a new independent workspace window
+    const second = allocateWorkspaceForConnectionManager(true);
+    assert(second.windowId !== "main", `expected new workspace window, got ${second.windowId}`);
+    assert(
+      extraWorkspaceSessions().some((s) => s.windowId === second.windowId),
+      "new workspace session should be registered",
+    );
+
+    // Adding a second DB in main enables the rail (>=2); removing it returns to 1
+    addOpenedDatabaseToSession(mainWorkspaceSession, {
+      connectionId: "conn-a",
+      database: "analytics_db",
+    });
+    assert(
+      mainWorkspaceSession.openedDatabases().length === 2,
+      "opening second DB should grow openedDatabases to 2 (rail visible)",
+    );
+    removeOpenedDatabaseFromSession(mainWorkspaceSession, openedDbKey("conn-a", "analytics_db"));
+    assert(
+      mainWorkspaceSession.openedDatabases().length === 1,
+      "removing second DB should return openedDatabases to 1",
+    );
+    closeExtraWorkspaceSession(second.windowId);
+  } finally {
+    mainWorkspaceSession.openedDatabases.set(prevOpened);
+    mainWorkspaceSession.activeConnectionId.set(prevConn);
+    mainWindowOpen.set(prevMainOpen);
+  }
+});
+
+test("renders Navicat-aligned shell with pinned Objects tab and opens native Settings window", async () => {
+  const app = await openMainWorkspace();
   await app.waitFor("Welcome to Navidog");
   await app.waitFor("Objects");
   assert(app.windowIds().includes("main"), `expected main window, got ${app.windowIds().join(",")}`);
@@ -145,7 +258,7 @@ test("renders Navicat-aligned shell with pinned Objects tab and opens native Set
 });
 
 test("centers Command Palette and switches theme and language", async () => {
-  const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
+  const app = await openMainWorkspace();
   await app.waitFor("Welcome to Navidog");
 
   await app.press("label:Command Palette…");
@@ -168,7 +281,7 @@ test("centers Command Palette and switches theme and language", async () => {
 });
 
 test("translated option labels follow a live language switch", async () => {
-  const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
+  const app = await openMainWorkspace();
   await app.waitFor("Welcome to Navidog");
   await app.waitFor("New Connection…");
 
@@ -198,7 +311,7 @@ test("translated option labels follow a live language switch", async () => {
 });
 
 test("opens Navicat 2-step New Connection wizard in native secondary window", async () => {
-  const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
+  const app = await openMainWorkspace();
   await app.waitFor("Welcome to Navidog");
 
   await app.press("New Connection");
@@ -259,11 +372,10 @@ test("opens Navicat 2-step New Connection wizard in native secondary window", as
 
 test("keeps the new group name field focused while typing", async () => {
   const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
-  await app.waitFor("Welcome to Navidog");
-  await app.waitFor("id:navigator");
+  await app.waitUntil(() => app.windowIds().includes("connection-manager"));
+  await app.waitFor("id:conn-manager-new-group");
 
-  await app.rightClick("label:Filter connections & objects…");
-  await app.chooseMenuItem("New Group…");
+  await app.press("id:conn-manager-new-group");
   await app.waitFor("New Group…");
 
   // The name field is focused on open, so keys land without clicking it, and stay there.
@@ -276,7 +388,7 @@ test("keeps the new group name field focused while typing", async () => {
 });
 
 test("opens SQL Query Workbench and supports saving local .sql query files", async () => {
-  const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
+  const app = await openMainWorkspace();
   await app.waitFor("Welcome to Navidog");
 
   // Click the single unified toolbar New Query button (must not freeze/throw infinite loop)
@@ -302,7 +414,7 @@ test("opens SQL Query Workbench and supports saving local .sql query files", asy
 });
 
 test("asks before closing a query tab with unsaved SQL", async () => {
-  const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
+  const app = await openMainWorkspace();
   await app.waitFor("Welcome to Navidog");
   await app.press("New Query");
   await app.waitFor("id:query-workbench");
@@ -352,7 +464,7 @@ test("asks before closing a restored query draft that differs from the saved fil
     activeTabId: tabId,
   });
 
-  const app = await open("./App.tsx", {
+  const app = await openMainWorkspace({
     width: 1280,
     height: 800,
     platform: "macos",
@@ -391,7 +503,7 @@ test("closes restored disconnected tab from EmptyState action button", async () 
     activeTabId: restoredTabId,
   });
 
-  const app = await open("./App.tsx", {
+  const app = await openMainWorkspace({
     width: 1280,
     height: 800,
     platform: "macos",
@@ -430,7 +542,7 @@ test("restored disconnected tab stays interactive across startup window sizing",
 
   // Start narrower than 1118pt (where center < 600pt would otherwise flip DockArea compact mode
   // before Window.defaultSize applies on macOS and drop button presses on reparented panels).
-  const app = await open("./App.tsx", {
+  const app = await openMainWorkspace({
     width: 1000,
     height: 700,
     platform: "macos",
@@ -520,7 +632,7 @@ test("incremental SQL highlighter matches full lexing across edits and multiline
 });
 
 test("toggles right-dock AI Assistant, opens history/mention popovers, and manages multi-model profiles", async () => {
-  const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
+  const app = await openMainWorkspace();
   await app.waitFor("Welcome to Navidog");
 
   // Titlebar keeps a single right-sidebar toggle (no duplicate AI button)
@@ -738,7 +850,7 @@ test("table designer type helpers parse, render, and format DDL statements witho
 });
 
 test("opens Settings -> MCP & CLI, verifies single HTTP toggle, subtabs, and draft Apply/Cancel", async () => {
-  const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
+  const app = await openMainWorkspace();
   await app.waitFor("Welcome to Navidog");
 
   await app.press("label:Settings…");
@@ -895,7 +1007,7 @@ test("Redis prefix tree, URI parsing, and New Connection Redis wizard work end-t
   assert(parsed.config.redis?.db === 4, "URI path /4 should set Redis db index 4");
 
   // UI wizard: New Connection -> Redis engine card -> Redis-specific fields.
-  const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
+  const app = await openMainWorkspace();
   await app.waitFor("Welcome to Navidog");
   await app.press("New Connection");
   await app.waitUntil(() => app.windowIds().includes("connection-editor"));
@@ -1026,7 +1138,7 @@ test("AutoScrollView sticks to bottom on append and toggles floating jump-to-bot
   assert(!tr.showButton && st.stickyToBottom, "clearing content hides button and re-enables sticky");
 
   // 2. Verify AutoScrollView mounts cleanly in both AI Assistant and Query Messages tabs with button hidden at rest
-  const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
+  const app = await openMainWorkspace();
   await app.waitFor("Welcome to Navidog");
   await app.press("New Query");
   await app.waitFor("id:query-workbench");
@@ -1047,7 +1159,7 @@ test("AutoScrollView sticks to bottom on append and toggles floating jump-to-bot
 });
 
 test("exposes debug logging toggle, log folder button, and CLI installer controls in Settings", async () => {
-  const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
+  const app = await openMainWorkspace();
   await app.waitFor("Welcome to Navidog");
 
   // Open Settings -> General and verify Logging & Diagnostics controls
@@ -1146,7 +1258,7 @@ test("detaches a query tab to a native window, reattaches it, and guards dirty d
     activeObjectCategory: "table",
   });
 
-  const app = await open("./App.tsx", {
+  const app = await openMainWorkspace({
     width: 1280,
     height: 800,
     platform: "macos",

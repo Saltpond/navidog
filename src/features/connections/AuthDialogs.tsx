@@ -6,10 +6,16 @@ import { nativeApi } from "../../lib/native";
 import {
   connectToConnection,
   masterUnlockPrompt,
+  openConnectionInSession,
   passwordPrompt,
   refreshVaultStatus,
 } from "../../stores/connections";
-import { resolveActiveParentWindowId } from "../../stores/workspace";
+import {
+  closeConnectionManager,
+  connectionManagerOpen,
+  resolveActiveParentWindowId,
+} from "../../stores/workspace";
+import { allocateWorkspaceForConnectionManager } from "../../stores/workspaceSessions";
 
 function resolveAuthParentWindow(explicitParent?: string): string {
   return resolveActiveParentWindowId(explicitParent);
@@ -60,6 +66,11 @@ export function PasswordPromptDialog() {
     if (ok) {
       pwd.set("");
       ssh.set("");
+      if (connectionManagerOpen() || prompt.parentWindowId === "connection-manager") {
+        const session = allocateWorkspaceForConnectionManager();
+        await openConnectionInSession(session, prompt.connectionId);
+        closeConnectionManager();
+      }
     } else if (passwordPrompt() !== null) {
       setTimeout(focusPassword, 0);
     }

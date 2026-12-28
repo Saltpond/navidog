@@ -1,11 +1,14 @@
 import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
+import { Button } from "../../components";
 import { SHORTCUTS, shortcutLabel } from "../../lib/shortcuts";
+import { openConnectionManager } from "../../stores/workspace";
 import { NavidogMark } from "../../theme/Mascot";
 
 /** Calm, focused empty canvas inside the pinned Objects tab when no connection is active. */
 export function WelcomeSurface() {
   const hints = (): Array<{ label: string; keys: string }> => [
+    { label: t("menu.connection_manager"), keys: shortcutLabel(SHORTCUTS.connectionManager) },
     { label: t("menu.new_connection"), keys: shortcutLabel(SHORTCUTS.newConnection) },
     { label: t("menu.new_query"), keys: shortcutLabel(SHORTCUTS.newQuery) },
     { label: t("menu.quick_open"), keys: shortcutLabel(SHORTCUTS.quickOpen) },
@@ -24,6 +27,15 @@ export function WelcomeSurface() {
             {t("app.welcome_subtitle")}
           </Text>
         </View>
+
+        <Button
+          testID="welcome-open-connections"
+          variant="primary"
+          size="sm"
+          icon="database"
+          label={t("navigator.open_connections_cta")}
+          onPress={openConnectionManager}
+        />
 
         <View
           class="mt-1 w-full gap-1.5 border border-hairline bg-surface-subtle/60 px-4 py-3"

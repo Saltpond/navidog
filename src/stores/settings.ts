@@ -9,11 +9,13 @@ import { nativeApi } from "../lib/native";
 
 export type LanguageMode = "system" | "en" | "zh-CN";
 export type UpdateChannel = "stable" | "nightly";
+export type StartupBehavior = "connection-manager" | "restore-last-connection";
 
 export interface AppSettings {
   appearance: AppearanceMode;
   accent: AccentPreset;
   language: LanguageMode;
+  startupBehavior: StartupBehavior;
   pageSize: number;
   editorFontSize: number;
   gridFontSize: number;
@@ -29,6 +31,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   appearance: "system",
   accent: "blue",
   language: "system",
+  startupBehavior: "connection-manager",
   pageSize: 1000,
   editorFontSize: 12,
   gridFontSize: 12,

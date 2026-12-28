@@ -23,6 +23,7 @@ import {
   settings,
   updateSettings,
   type LanguageMode,
+  type StartupBehavior,
 } from "../../stores/settings";
 import {
   markWindowFocused,
@@ -251,6 +252,37 @@ export function SettingsDialog() {
                           { value: "system", label: t("settings.language_system") },
                           { value: "en", label: t("settings.language_en") },
                           { value: "zh-CN", label: t("settings.language_zh") },
+                        ]}
+                      />
+                    </View>
+                  </SettingsItem>
+                </SettingsGroup>
+
+                <SettingsGroup title={t("settings.startup")}>
+                  <SettingsItem
+                    label={t("settings.startup_behavior")}
+                    description={t("settings.startup_behavior_desc")}
+                    first
+                  >
+                    <View class="w-52">
+                      <Select
+                        testID="settings-startup-behavior"
+                        accessibilityLabel={t("settings.startup_behavior")}
+                        value={settings().startupBehavior}
+                        onChange={(v: string | null) =>
+                          updateSettings({
+                            startupBehavior: (v ?? "connection-manager") as StartupBehavior,
+                          })
+                        }
+                        options={[
+                          {
+                            value: "connection-manager",
+                            label: t("settings.startup_connection_manager"),
+                          },
+                          {
+                            value: "restore-last-connection",
+                            label: t("settings.startup_restore_last"),
+                          },
                         ]}
                       />
                     </View>

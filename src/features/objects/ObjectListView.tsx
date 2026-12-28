@@ -20,9 +20,6 @@ import { showContextMenu } from "../../lib/contextMenu";
 import { createDebouncedSearch } from "../../lib/debounce";
 import { type ObjectKind, type ObjectSummary, nativeApi } from "../../lib/native";
 import {
-  activeConnectionId,
-  activeDatabase,
-  activeSchema,
   getConnectionById,
   inspectObject,
   loadingScopes,
@@ -32,16 +29,19 @@ import {
   refreshAllObjects,
   scopeKey,
 } from "../../stores/connections";
-import { activeObjectCategory, type WorkspaceTab } from "../../stores/workspace";
+import type { WorkspaceTab } from "../../stores/workspace";
+import { mainWorkspaceSession, type WorkspaceSession } from "../../stores/workspaceSessions";
 import { showObjectRowContextMenu } from "./objectContextMenu";
 
 export interface ObjectListViewProps {
   tab: WorkspaceTab;
   /** When true, syncs active category with the Navicat top toolbar (`activeObjectCategory`). */
   syncedCategory?: boolean;
+  session?: WorkspaceSession;
 }
 
 export function ObjectListView(props: ObjectListViewProps) {
+  const session = props.session ?? mainWorkspaceSession;
   const localKind = signal<ObjectKind>(props.tab.objectKind ?? "table");
   const { value: filter, debounced: debouncedFilter, set: setFilterDebounced } =
     createDebouncedSearch(100);
@@ -56,10 +56,11 @@ export function ObjectListView(props: ObjectListViewProps) {
   const duplicateName = signal("");
   const duplicateWithData = signal(true);
 
-  const kind = (): ObjectKind => (props.syncedCategory ? activeObjectCategory() : localKind());
+  const kind = (): ObjectKind =>
+    props.syncedCategory ? session.activeObjectCategory() : localKind();
   const setKind = (next: ObjectKind) => {
     if (props.syncedCategory) {
-      activeObjectCategory.set(next);
+      session.activeObjectCategory.set(next);
     } else {
       localKind.set(next);
     }
@@ -68,13 +69,13 @@ export function ObjectListView(props: ObjectListViewProps) {
 
   const connId = () =>
     props.syncedCategory
-      ? (activeConnectionId() ?? props.tab.connectionId)
+      ? (session.activeConnectionId() ?? props.tab.connectionId)
       : props.tab.connectionId;
   const conn = () => getConnectionById(connId());
-  const db = () => (props.syncedCategory ? activeDatabase() : (props.tab.database ?? null));
+  const db = () => (props.syncedCategory ? session.activeDatabase() : (props.tab.database ?? null));
   const schema = () =>
     props.syncedCategory
-      ? (activeSchema() ?? activeDatabase())
+      ? (session.activeSchema() ?? session.activeDatabase())
       : (props.tab.schema ?? props.tab.database ?? null);
 
   const isScopeLoading = () =>

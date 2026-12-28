@@ -4,6 +4,7 @@
 
 ### ✨ New Features
 
+- Add a TablePlus-style standalone Connection Manager window (`Cmd/Ctrl+N`) with Connections/Recent views, groups, search, and multi-window independent workspaces, a configurable Startup Behavior setting (Open Connection Manager vs. Restore Last Connection), toolbar Open Connection / Open Database pickers, a resizable workspace sidebar with an auto-hiding opened-database rail (hidden when ≤1 DB is open), and Items / Queries / History tabs.
 - Redesign the table viewer filter bar to match TablePlus with multi-row enable/disable toggles, row-level Raw SQL mode, extended dialect-safe operators (`Not Contains`, `Contains (CI)`, `LIKE`/`NOT LIKE`, `NOT IN`, `BETWEEN`), per-row `Apply` and `Apply All` (`AND`/`OR`) actions, full keyboard shortcut navigation, filtered result export, and SQL query preview.
 
 ### ⚡ Improvements

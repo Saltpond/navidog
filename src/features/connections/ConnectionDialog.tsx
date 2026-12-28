@@ -18,18 +18,20 @@ import {
   nativeApi,
 } from "../../lib/native";
 import {
-  connectToConnection,
   createDefaultConnection,
   getConnectionById,
   groups,
   masterUnlockPrompt,
+  openConnectionInSession,
   saveConnectionConfig,
 } from "../../stores/connections";
 import {
+  closeConnectionManager,
   closeConnectionDialog,
   connectionDialogState,
   markWindowFocused,
 } from "../../stores/workspace";
+import { allocateWorkspaceForConnectionManager } from "../../stores/workspaceSessions";
 import { ConnectionFormTabs, type ConnectionTab } from "./ConnectionFormTabs";
 import { DIALECTS, DialectPickerStep } from "./DialectPickerStep";
 
@@ -204,7 +206,15 @@ export function ConnectionDialog() {
       const saved = saveConnectionConfig(cur, dbPassword() || null, sshSecret() || null);
       closeConnectionDialog();
       if (!isEditing && (saved.dialect === "sqlite" || saved.savePassword)) {
-        void connectToConnection(saved.id, dbPassword() || null, sshSecret() || null);
+        const session = allocateWorkspaceForConnectionManager();
+        void openConnectionInSession(
+          session,
+          saved.id,
+          dbPassword() || null,
+          sshSecret() || null,
+        ).then((ok) => {
+          if (ok) closeConnectionManager();
+        });
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -416,7 +426,6 @@ export function ConnectionDialog() {
       <Window
         id="connection-editor"
         kind="normal"
-        parent="main"
         open={connectionDialogState().open}
         onOpenChange={({ open }) => {
           if (!open) closeConnectionDialog();
@@ -427,7 +436,7 @@ export function ConnectionDialog() {
         title={windowTitle()}
         defaultSize={{ width: 660, height: 560 }}
         minSize={{ width: 560, height: 460 }}
-        defaultPosition="parentCenter"
+        defaultPosition="center"
         titleBar={
           isMac
             ? { style: "hidden", height: 44, controlsOffset: { x: 16, y: 15 } }

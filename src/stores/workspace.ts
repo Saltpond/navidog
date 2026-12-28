@@ -19,6 +19,26 @@ export function raiseMainWindow(): void {
   raiseOpenWindow("main");
 }
 
+export const mainWindowOpen = signal<boolean>(!desktopAvailable);
+export const connectionManagerOpen = signal<boolean>(false);
+
+/** Opens (if closed) and focuses the main workspace window. */
+export function openMainWindow(): void {
+  mainWindowOpen.set(true);
+  raiseMainWindow();
+}
+
+/** Opens (if closed) and focuses the standalone Connection Manager window. */
+export function openConnectionManager(): void {
+  connectionManagerOpen.set(true);
+  raiseOpenWindow("connection-manager");
+}
+
+/** Hides/closes the standalone Connection Manager window. */
+export function closeConnectionManager(): void {
+  connectionManagerOpen.set(false);
+}
+
 export type WorkspaceTabKind =
   | "objects"
   | "table"
@@ -116,7 +136,7 @@ export function createDefaultDockLayout(): DockAreaLayout {
   return {
     left: {
       layout: { type: "tabs", id: 10, panels: [NAVIGATOR_PANEL_ID], activeIndex: 0 },
-      size: 244,
+      size: 276,
       open: true,
       collapsible: true,
     },
@@ -149,7 +169,7 @@ export interface DetachedTabWindow {
   position?: Point | null;
 }
 
-/** Reserve window slots for main, settings, and connection-editor under `nsh.json` max=16. */
+/** Reserve window slots for main, connection-manager, settings, and connection-editor under `nsh.json` max=16. */
 export const MAX_DETACHED_TAB_WINDOWS = 12;
 
 export const dockLayout = signal<DockAreaLayout>(createDefaultDockLayout());
@@ -178,6 +198,9 @@ export function resolveActiveParentWindowId(explicitParent?: string): string {
     if (connectionDialogState().open && Window.get("connection-editor")?.state()?.focused) {
       return "connection-editor";
     }
+    if (connectionManagerOpen() && Window.get("connection-manager")?.state()?.focused) {
+      return "connection-manager";
+    }
     if (settingsOpen() && Window.get("settings")?.state()?.focused) {
       return "settings";
     }
@@ -187,10 +210,12 @@ export function resolveActiveParentWindowId(explicitParent?: string): string {
   }
   const last = lastFocusedWindowId();
   if (last === "connection-editor" && connectionDialogState().open) return last;
+  if (last === "connection-manager" && connectionManagerOpen()) return last;
   if (last === "settings" && settingsOpen()) return last;
   if (detachedWindows().some((w) => w.windowId === last)) return last;
-  if (last === "main") return "main";
+  if (last === "main" && mainWindowOpen()) return "main";
   if (connectionDialogState().open) return "connection-editor";
+  if (connectionManagerOpen()) return "connection-manager";
   if (settingsOpen()) return "settings";
   return "main";
 }
@@ -1088,7 +1113,7 @@ export function resetDockLayout(): void {
   dockLayout.set({
     left: {
       layout: { type: "tabs", id: 10, panels: [NAVIGATOR_PANEL_ID], activeIndex: 0 },
-      size: 244,
+      size: 276,
       open: true,
       collapsible: true,
     },

@@ -14,6 +14,120 @@ import {
 } from "../../stores/connections";
 import { OBJECT_CATEGORIES, type NodeMeta } from "./navigatorTypes";
 
+/**
+ * Builds the TablePlus-style Items tree scoped to the currently active connection
+ * and selected database (with schemas for PostgreSQL, or object categories directly).
+ */
+export function buildActiveDatabaseItemsTree(
+  connectionId: string,
+  database: string,
+  filterText: string,
+  metaMap: Map<string, NodeMeta>,
+  expandedSet?: ReadonlySet<string>,
+): TreeItem[] {
+  metaMap.clear();
+  const conn = connections().find((c) => c.id === connectionId);
+  if (!conn || !connectedStatus()[connectionId]) return [];
+
+  const q = filterText.trim().toLowerCase();
+  const isExpanded = (id: string) => !expandedSet || expandedSet.has(id);
+  const scMap = schemasByConnDb();
+  const objsMap = objectsByScope();
+
+  const buildCategories = (schemaName: string | null): TreeItem[] => {
+    const cats = OBJECT_CATEGORIES.filter((cat) => {
+      if (conn.dialect === "sqlite") {
+        return cat.kind === "table" || cat.kind === "view" || cat.kind === "trigger";
+      }
+      if (conn.dialect === "postgres") {
+        return cat.kind !== "event";
+      }
+      return true;
+    });
+
+    const result: TreeItem[] = [];
+    for (const cat of cats) {
+      const objs = objsMap[scopeKey(connectionId, database, schemaName, cat.kind)] ?? [];
+      const catNodeId = `cat:${connectionId}:${database}:${schemaName ?? ""}:${cat.kind}`;
+      metaMap.set(catNodeId, {
+        type: "category",
+        connectionId,
+        database,
+        schema: schemaName ?? undefined,
+        kind: cat.kind,
+        name: cat.label(),
+        count: objs.length,
+      });
+
+      if (!q && !isExpanded(catNodeId)) {
+        result.push({
+          id: catNodeId,
+          label: cat.label(),
+          children: objs.length > 0 ? lazyChild(catNodeId) : [],
+        });
+        continue;
+      }
+
+      const filteredObjs = q
+        ? objs.filter((o) => o.name.toLowerCase().includes(q))
+        : objs;
+      if (q && filteredObjs.length === 0) continue;
+
+      result.push({
+        id: catNodeId,
+        label: cat.label(),
+        children: filteredObjs.map((obj) => {
+          const objNodeId = `obj:${connectionId}:${database}:${schemaName ?? ""}:${cat.kind}:${obj.name}`;
+          metaMap.set(objNodeId, {
+            type: "object",
+            connectionId,
+            database,
+            schema: schemaName ?? undefined,
+            kind: cat.kind,
+            name: obj.name,
+          });
+          return { id: objNodeId, label: obj.name };
+        }),
+      });
+    }
+    return result;
+  };
+
+  if (conn.dialect === "postgres") {
+    const loadedSchemas = scMap[`${connectionId}::${database}`];
+    const schemas = loadedSchemas ?? (q ? [] : [{ name: "public" }]);
+    const schemaItems: TreeItem[] = [];
+    for (const sc of schemas) {
+      const scNodeId = `sc:${connectionId}:${database}:${sc.name}`;
+      metaMap.set(scNodeId, {
+        type: "schema",
+        connectionId,
+        database,
+        schema: sc.name,
+        name: sc.name,
+      });
+      if (!q && !isExpanded(scNodeId)) {
+        schemaItems.push({
+          id: scNodeId,
+          label: sc.name,
+          children: lazyChild(scNodeId),
+        });
+        continue;
+      }
+      const children = buildCategories(sc.name);
+      if (q && children.length === 0 && !sc.name.toLowerCase().includes(q)) continue;
+      schemaItems.push({
+        id: scNodeId,
+        label: sc.name,
+        children,
+      });
+    }
+    return schemaItems;
+  }
+
+  return buildCategories(null);
+}
+
 /** Lightweight 1-element placeholder so collapsed folder nodes keep their disclosure chevron without building deep subtrees. */
 function lazyChild(parentId: string): TreeItem[] {
   return [{ id: `lazy:${parentId}`, label: "", disabled: true }];

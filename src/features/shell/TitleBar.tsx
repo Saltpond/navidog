@@ -4,9 +4,9 @@ import { t } from "nsh/i18n";
 import { AppTooltip, Button, IconButton, Separator, type IconName } from "../../components";
 import { SHORTCUTS, shortcutLabel, triggerNewQuery } from "../../lib/shortcuts";
 import {
-  activeConnectionId,
-  activeDatabase,
+  connectedStatus,
   getConnectionById,
+  openQueryTabForConnection,
   openRedisBrowserTab,
   openRedisConsoleTab,
   openRedisInfoTab,
@@ -15,20 +15,22 @@ import {
 } from "../../stores/connections";
 import { parseRedisDbIndex } from "../redis/redisUtils";
 import {
-  activeObjectCategory,
-  activeTabId,
   commandPaletteOpen,
-  focusObjectsTab,
-  isInspectorOpen,
-  isSidebarOpen,
   OBJECTS_HOME_TAB_ID,
   openNewConnectionDialog,
   openSettings,
   quickOpenOpen,
-  toggleInspector,
-  toggleSidebar,
   type ObjectCategoryKind,
 } from "../../stores/workspace";
+import {
+  focusObjectsInSession,
+  isInspectorOpenInSession,
+  isSidebarOpenInSession,
+  mainWorkspaceSession,
+  toggleInspectorInSession,
+  toggleSidebarInSession,
+  type WorkspaceSession,
+} from "../../stores/workspaceSessions";
 
 const TOOLBAR_CATEGORIES: Array<{
   kind: ObjectCategoryKind;
@@ -49,11 +51,16 @@ const CLUSTER_INSET = 2;
  * Unified macOS 48px toolbar with titlebar vibrancy and Liquid Glass pill clusters
  * (translucent fallback elsewhere). Inner controls share the capsule's corner center.
  */
-export function TitleBar() {
+export function TitleBar(props: { session?: WorkspaceSession } = {}) {
+  const session = props.session ?? mainWorkspaceSession;
   const isMac = platform.os === "macos";
-  const activeConn = () => getConnectionById(activeConnectionId());
+  const activeConn = () => getConnectionById(session.activeConnectionId());
+  const isLiveConn = () => {
+    const cid = session.activeConnectionId();
+    return Boolean(cid && connectedStatus()[cid]);
+  };
   const isRedisActive = () => activeConn()?.dialect === "redis";
-  const activeRedisDb = () => parseRedisDbIndex(activeDatabase(), activeConn()?.redis?.db ?? 0);
+  const activeRedisDb = () => parseRedisDbIndex(session.activeDatabase(), activeConn()?.redis?.db ?? 0);
   const clusterStyle = {
     borderRadius: CLUSTER_RADIUS,
     borderCurve: "continuous" as const,
@@ -85,10 +92,29 @@ export function TitleBar() {
           <IconButton
             icon="sidebar-left"
             size="sm"
-            active={isSidebarOpen()}
+            active={isSidebarOpenInSession(session)}
             accessibilityLabel={t("menu.toggle_sidebar")}
             tooltip={`${t("menu.toggle_sidebar")} (${shortcutLabel(SHORTCUTS.toggleSidebar)})`}
-            onPress={toggleSidebar}
+            onPress={() => toggleSidebarInSession(session)}
+            style={innerStyle}
+          />
+          <IconButton
+            testID="titlebar-open-connection-btn"
+            icon="plug"
+            size="sm"
+            accessibilityLabel={t("connection_manager.open_connection_title")}
+            tooltip={t("connection_manager.open_connection_title")}
+            onPress={() => session.openConnectionPickerOpen.set(true)}
+            style={innerStyle}
+          />
+          <IconButton
+            testID="titlebar-open-database-btn"
+            icon="database"
+            size="sm"
+            disabled={!isLiveConn()}
+            accessibilityLabel={t("connection_manager.open_database_title")}
+            tooltip={t("connection_manager.open_database_title")}
+            onPress={() => session.openDatabasePickerOpen.set(true)}
             style={innerStyle}
           />
           <Separator vertical class="mx-0.5" />
@@ -105,7 +131,11 @@ export function TitleBar() {
             size="sm"
             icon="terminal"
             label={t("menu.new_query")}
-            onPress={triggerNewQuery}
+            onPress={() =>
+              session.isMain
+                ? triggerNewQuery()
+                : openQueryTabForConnection(session.activeConnectionId(), session.activeDatabase())
+            }
             style={innerStyle}
           />
         </View>
@@ -120,14 +150,15 @@ export function TitleBar() {
             >
               {TOOLBAR_CATEGORIES.map((cat) => {
                 const isSelected = () =>
-                  activeTabId() === OBJECTS_HOME_TAB_ID && activeObjectCategory() === cat.kind;
+                  session.activeTabId() === OBJECTS_HOME_TAB_ID &&
+                  session.activeObjectCategory() === cat.kind;
                 return (
                   <Button
                     variant={isSelected() ? "secondary" : "ghost"}
                     size="sm"
                     icon={cat.icon}
                     label={cat.label()}
-                    onPress={() => focusObjectsTab(cat.kind)}
+                    onPress={() => focusObjectsInSession(session, cat.kind)}
                     class={isSelected() ? "border-border/70 bg-foreground/12 shadow-xs" : ""}
                     style={innerStyle}
                   />
@@ -146,7 +177,7 @@ export function TitleBar() {
               icon="key"
               label={t("redis.keys")}
               onPress={() => {
-                const cid = activeConnectionId();
+                const cid = session.activeConnectionId();
                 if (cid) openRedisBrowserTab(cid, activeRedisDb());
               }}
               style={innerStyle}
@@ -157,7 +188,7 @@ export function TitleBar() {
               icon="terminal"
               label={t("redis.console")}
               onPress={() => {
-                const cid = activeConnectionId();
+                const cid = session.activeConnectionId();
                 if (cid) openRedisConsoleTab(cid, activeRedisDb());
               }}
               style={innerStyle}
@@ -168,7 +199,7 @@ export function TitleBar() {
               icon="info"
               label={t("redis.info_short")}
               onPress={() => {
-                const cid = activeConnectionId();
+                const cid = session.activeConnectionId();
                 if (cid) openRedisInfoTab(cid);
               }}
               style={innerStyle}
@@ -179,7 +210,7 @@ export function TitleBar() {
               icon="globe"
               label={t("redis.pubsub")}
               onPress={() => {
-                const cid = activeConnectionId();
+                const cid = session.activeConnectionId();
                 if (cid) openRedisPubSubTab(cid);
               }}
               style={innerStyle}
@@ -190,7 +221,7 @@ export function TitleBar() {
               icon="eye"
               label={t("redis.monitor")}
               onPress={() => {
-                const cid = activeConnectionId();
+                const cid = session.activeConnectionId();
                 if (cid) openRedisMonitorTab(cid);
               }}
               style={innerStyle}
@@ -251,10 +282,10 @@ export function TitleBar() {
           testID="titlebar-right-dock-toggle"
           icon="sidebar-right"
           size="sm"
-          active={isInspectorOpen()}
+          active={isInspectorOpenInSession(session)}
           accessibilityLabel={t("menu.toggle_inspector")}
           tooltip={`${t("menu.toggle_inspector")} (${shortcutLabel(SHORTCUTS.toggleInspector)})`}
-          onPress={toggleInspector}
+          onPress={() => toggleInspectorInSession(session)}
           style={innerStyle}
         />
       </View>

@@ -1,5 +1,5 @@
-import { computed, effect, signal, Text, View } from "nsh";
-import type { TreeEntry } from "nsh/base";
+import { computed, effect, platform, Scroll, signal, Text, View } from "nsh";
+import { Button as BaseButton, type TreeEntry } from "nsh/base";
 import { t } from "nsh/i18n";
 import {
   AppTooltip,
@@ -9,90 +9,72 @@ import {
   ErrorBanner,
   Field,
   Icon,
+  IconButton,
   LoadingIndicator,
   ModalDialog,
   NavTree,
   RefreshButton,
   SearchInput,
+  Spinner,
 } from "../../components";
+import { showContextMenu } from "../../lib/contextMenu";
 import { createDebouncedSearch } from "../../lib/debounce";
 import {
-  activeConnectionId,
-  activeDatabase,
-  activeSchema,
   connectedStatus,
-  connectingIds,
   connections,
-  connectToConnection,
   databasesByConn,
   ensureObjectsLoaded,
-  ensureSchemasLoaded,
   getConnectionById,
-  groups,
   inspectObject,
-  setActiveConnectionId,
   loadingScopes,
   objectsByScope,
+  openDatabaseInSession,
   openDesignerTab,
   openObjectListTab,
+  openQueryTabForConnection,
   openRedisBrowserTab,
   openSavedQueryTab,
   openTableTab,
+  queryScopeKey,
+  redisDbsByConn,
+  refreshAllObjects,
   refreshDatabases,
+  refreshSavedQueries,
+  refreshSqlHistory,
   renameSavedQueryFile,
-  saveConnectionGroup,
+  savedQueriesByScope,
   scopeKey,
   selectConnectionInspector,
+  sqlHistory,
 } from "../../stores/connections";
+import { openConnectionManager } from "../../stores/workspace";
+import {
+  mainWorkspaceSession,
+  openedDbKey,
+  openTabInSession,
+  removeOpenedDatabaseFromSession,
+  type WorkspaceSession,
+} from "../../stores/workspaceSessions";
+import { openCreateDatabaseDialog, openCreateSchemaDialog } from "../maintenance/MaintenanceView";
 import { parseRedisDbIndex } from "../redis/redisUtils";
 import { showNavigatorContextMenu } from "./navigatorContextMenu";
-import { buildNavigatorTree } from "./navigatorTreeBuilder";
+import { buildActiveDatabaseItemsTree } from "./navigatorTreeBuilder";
 import { iconForNode, type NodeMeta, type PendingConfirmAction } from "./navigatorTypes";
 
-function connectionIsLive(meta: NodeMeta | undefined): boolean {
-  const id = meta?.connectionId;
-  if (meta?.type !== "connection" || !id) return false;
-  return Boolean(connectedStatus()[id]);
-}
+type SidebarTab = "items" | "queries" | "history";
 
-/** Icon tint that subscribes to session state, so a later connect still turns blue. */
-function ConnectionGlyph(props: { meta: NodeMeta | undefined }) {
-  const live = () => connectionIsLive(props.meta);
-  return (
-    <Icon
-      name={iconForNode(props.meta)}
-      size={13}
-      tone={live() ? "primary" : "muted-foreground"}
-    />
-  );
-}
-
-/** Green session dot. Hidden while that node is loading. */
-function ConnectionLiveDot(props: { meta: NodeMeta | undefined; busy: () => boolean }) {
-  const show = () => !props.busy() && connectionIsLive(props.meta);
-  return (
-    <If when={show()}>
-      <View class="size-1.5 rounded-full bg-success" />
-    </If>
-  );
-}
-
-export function NavigatorTree() {
+/**
+ * TablePlus-inspired workspace left sidebar:
+ * - Far-left narrow rail showing databases opened in this workspace (hidden when <= 1 database is open)
+ * - Main panel with Items / Queries / History tabs, scoped search, active DB object tree, and footer actions
+ */
+export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
+  const session = props.session ?? mainWorkspaceSession;
+  const activeTab = signal<SidebarTab>("items");
   const { value: filter, debounced: debouncedFilter, set: setFilterDebounced } =
     createDebouncedSearch(100);
   const expanded = signal<string[]>([]);
   const selected = signal<string | null>(null);
-  const groupModal = signal<{
-    open: boolean;
-    id: string;
-    name: string;
-    parentId?: string | null;
-  }>({
-    open: false,
-    id: "",
-    name: "",
-    parentId: null,
-  });
   const renameQueryModal = signal<{
     open: boolean;
     connectionId: string;
@@ -109,83 +91,89 @@ export function NavigatorTree() {
     newName: "",
     error: null,
   });
-  // Dialog `open` is a getter. Reading the modal object here would rebuild the
-  // dialog on every keystroke; notify only when the boolean actually flips.
-  const groupModalOpen = computed(() => groupModal().open);
   const renameQueryOpen = computed(() => renameQueryModal().open);
   const pendingConfirm = signal<PendingConfirmAction | null>(null);
   const confirmBusy = signal(false);
 
-  // Auto-expand newly connected connections and prune expanded nodes when disconnected
-  const autoExpandedConns = new Set<string>();
-  effect(() => {
-    const statusMap = connectedStatus();
-    const dbsMap = databasesByConn();
-    const conns = connections();
-    const toAdd: string[] = [];
-    const disconnectedIds: string[] = [];
+  const isMac = platform.os === "macos";
 
-    for (const conn of conns) {
-      if (!statusMap[conn.id]) {
-        if (autoExpandedConns.delete(conn.id)) {
-          disconnectedIds.push(conn.id);
-        }
-        continue;
-      }
-      const dbs = dbsMap[conn.id];
-      if (!dbs || dbs.length === 0 || autoExpandedConns.has(conn.id)) continue;
-      autoExpandedConns.add(conn.id);
+  const currentConn = computed(() => {
+    const cid = session.activeConnectionId();
+    if (cid && connectedStatus()[cid]) {
+      const found = getConnectionById(cid);
+      if (found) return found;
+    }
+    const firstOpened = session.openedDatabases()[0];
+    if (firstOpened && connectedStatus()[firstOpened.connectionId]) {
+      return getConnectionById(firstOpened.connectionId) ?? null;
+    }
+    return null;
+  });
 
-      const defaultDb = conn.database || (conn.dialect === "sqlite" ? "main" : dbs[0]?.name);
-      toAdd.push(`conn:${conn.id}`);
-      if (defaultDb && conn.dialect !== "redis") {
-        toAdd.push(`db:${conn.id}:${defaultDb}`);
-        if (conn.dialect !== "postgres") {
-          toAdd.push(`cat:${conn.id}:${defaultDb}:${defaultDb}:table`);
-        }
+  const currentDatabases = computed(() => {
+    const conn = currentConn();
+    if (!conn) return [] as Array<{ name: string; count?: number }>;
+    if (conn.dialect === "redis") {
+      const rDbs = redisDbsByConn()[conn.id] ?? [];
+      if (rDbs.length > 0) {
+        return rDbs.map((d) => ({ name: d.name, count: d.keyCount }));
       }
     }
+    const dbs = databasesByConn()[conn.id] ?? [];
+    return dbs.map((d): { name: string; count?: number } => ({ name: d.name }));
+  });
 
-    if (disconnectedIds.length > 0 || toAdd.length > 0) {
-      expanded.update((prev) => {
-        let next = prev;
-        if (disconnectedIds.length > 0) {
-          next = prev.filter((id) => !disconnectedIds.some((cid) => id === `conn:${cid}` || id.includes(`:${cid}:`)));
-        }
-        if (toAdd.length > 0) {
-          next = Array.from(new Set([...next, ...toAdd]));
-        }
-        return next;
-      });
+  const currentDb = computed(() => {
+    const conn = currentConn();
+    if (!conn) return null;
+    const cur = session.activeDatabase();
+    if (cur) return cur;
+    const openedForConn = session.openedDatabases().find((e) => e.connectionId === conn.id);
+    if (openedForConn) return openedForConn.database;
+    return conn.dialect === "sqlite" ? "main" : null;
+  });
+
+  const autoExpandedScopes = new Set<string>();
+  effect(() => {
+    const conn = currentConn();
+    const db = currentDb();
+    if (!conn || !db || conn.dialect === "redis") return;
+    const key = `${conn.id}::${db}`;
+    if (autoExpandedScopes.has(key)) return;
+    autoExpandedScopes.add(key);
+
+    const toAdd: string[] = [];
+    if (conn.dialect === "postgres") {
+      const sc = session.activeSchema() || "public";
+      toAdd.push(`sc:${conn.id}:${db}:${sc}`);
+      toAdd.push(`cat:${conn.id}:${db}:${sc}:table`);
+    } else {
+      toAdd.push(`cat:${conn.id}:${db}::table`);
+    }
+    expanded.update((prev) => Array.from(new Set([...prev, ...toAdd])));
+  });
+
+  effect(() => {
+    if (activeTab() === "history") {
+      refreshSqlHistory();
     }
   });
 
   const metaMap = new Map<string, NodeMeta>();
-  const treeItems = () => buildNavigatorTree(debouncedFilter(), metaMap, new Set(expanded()));
+  const treeItems = () => {
+    const conn = currentConn();
+    const db = currentDb();
+    if (!conn || !db || conn.dialect === "redis") return [];
+    return buildActiveDatabaseItemsTree(conn.id, db, debouncedFilter(), metaMap, new Set(expanded()));
+  };
 
   const handleExpand = (id: string) => {
     const meta = metaMap.get(id);
     if (!meta) return;
-    if (meta.type === "connection" && meta.connectionId) {
-      if (!connectedStatus()[meta.connectionId]) {
-        void connectToConnection(meta.connectionId);
-      }
-    } else if (meta.type === "database" && meta.connectionId && meta.database) {
-      setActiveConnectionId(meta.connectionId);
-      activeDatabase.set(meta.database);
-      const cfg = getConnectionById(meta.connectionId);
-      if (cfg?.dialect === "redis") {
-        return;
-      }
-      if (cfg?.dialect === "postgres") {
-        void ensureSchemasLoaded(meta.connectionId, meta.database);
-      } else {
-        void ensureObjectsLoaded(meta.connectionId, meta.database, meta.database);
-      }
-    } else if (meta.type === "schema" && meta.connectionId && meta.database && meta.schema) {
-      setActiveConnectionId(meta.connectionId);
-      activeDatabase.set(meta.database);
-      activeSchema.set(meta.schema);
+    if (meta.type === "schema" && meta.connectionId && meta.database && meta.schema) {
+      session.activeConnectionId.set(meta.connectionId);
+      session.activeDatabase.set(meta.database);
+      session.activeSchema.set(meta.schema);
       void ensureObjectsLoaded(meta.connectionId, meta.database, meta.schema);
     }
   };
@@ -194,20 +182,12 @@ export function NavigatorTree() {
     selected.set(id);
     const meta = metaMap.get(id);
     if (!meta || !meta.connectionId) return;
-    setActiveConnectionId(meta.connectionId);
-    if (meta.database) activeDatabase.set(meta.database);
-    if (meta.schema) activeSchema.set(meta.schema);
+    session.activeConnectionId.set(meta.connectionId);
+    if (meta.database) session.activeDatabase.set(meta.database);
+    if (meta.schema) session.activeSchema.set(meta.schema);
 
-    if (meta.type === "connection") {
-      const cfg = getConnectionById(meta.connectionId);
-      if (cfg) selectConnectionInspector(cfg);
-    } else if (meta.type === "database" || meta.type === "schema") {
-      const cfg = getConnectionById(meta.connectionId);
-      if (cfg?.dialect === "redis") {
-        openRedisBrowserTab(meta.connectionId, parseRedisDbIndex(meta.database));
-      } else {
-        openObjectListTab(meta.connectionId, meta.database, meta.schema ?? meta.database, "table");
-      }
+    if (meta.type === "schema") {
+      openObjectListTab(meta.connectionId, meta.database, meta.schema, "table");
     } else if (meta.type === "category" && meta.kind) {
       openObjectListTab(meta.connectionId, meta.database, meta.schema, meta.kind);
     } else if (meta.type === "object" && meta.kind) {
@@ -221,25 +201,7 @@ export function NavigatorTree() {
   const handleAction = (id: string) => {
     const meta = metaMap.get(id);
     if (!meta || !meta.connectionId) return;
-    if (meta.type === "connection") {
-      const cfg = getConnectionById(meta.connectionId);
-      if (!connectedStatus()[meta.connectionId]) {
-        void connectToConnection(meta.connectionId);
-      } else if (cfg?.dialect === "redis") {
-        openRedisBrowserTab(meta.connectionId, parseRedisDbIndex(activeDatabase(), cfg.redis?.db ?? 0));
-      } else {
-        openObjectListTab(meta.connectionId, activeDatabase(), activeSchema(), "table");
-      }
-    } else if (meta.type === "database" && meta.dialect === "redis") {
-      openRedisBrowserTab(meta.connectionId, parseRedisDbIndex(meta.database));
-    } else if (meta.type === "saved-query") {
-      openSavedQueryTab(
-        meta.connectionId,
-        meta.database ?? "default",
-        meta.schema,
-        meta.name,
-      );
-    } else if (meta.type === "object" && meta.kind) {
+    if (meta.type === "object" && meta.kind) {
       if (meta.kind === "table" || meta.kind === "view") {
         openTableTab(meta.connectionId, meta.name, meta.database, meta.schema);
       } else {
@@ -250,13 +212,7 @@ export function NavigatorTree() {
 
   const isNodeLoading = (meta: NodeMeta | undefined): boolean => {
     if (!meta?.connectionId) return false;
-    if (meta.type === "connection") {
-      return (
-        Boolean(connectingIds()[meta.connectionId]) ||
-        Boolean(loadingScopes()[`dbs:${meta.connectionId}`])
-      );
-    }
-    if (meta.type === "database" || meta.type === "schema") {
+    if (meta.type === "schema") {
       const sc = meta.schema ?? meta.database ?? "";
       return (
         Boolean(loadingScopes()[`objs:${meta.connectionId}:${meta.database ?? ""}:${sc}`]) ||
@@ -268,8 +224,7 @@ export function NavigatorTree() {
 
   const openMenu = (meta: NodeMeta | undefined, pos: { x: number; y: number }) =>
     showNavigatorContextMenu(meta, pos, {
-      onOpenGroupModal: (id, name, parentId) =>
-        groupModal.set({ open: true, id, name, parentId }),
+      onOpenGroupModal: () => openConnectionManager(),
       onOpenRenameQueryModal: (connectionId, database, schema, oldName) =>
         renameQueryModal.set({
           open: true,
@@ -283,207 +238,552 @@ export function NavigatorTree() {
       onRequestConfirm: (action) => pendingConfirm.set(action),
     });
 
-  return (
-    <View
-      testID="navigator"
-      class="flex-1 bg-transparent"
-      onContextMenu={(e) => openMenu(undefined, e.pagePosition)}
-    >
-      <If when={connections().length > 0 || groups().length > 0}>
-        <NavTree
-          items={treeItems()}
-          expanded={expanded()}
-          onExpandedChange={(e) => expanded.set(e.expanded)}
-          selected={selected()}
-          onSelectedChange={(e) => handleSelect(e.selected)}
-          onExpand={(e) => handleExpand(e.id)}
-          onAction={(e) => handleAction(e.id)}
-          accessibilityLabel={t("shell.sidebar_title")}
-          renderItem={(entry: TreeEntry) => {
-            const meta = metaMap.get(entry.id);
-            const indent = entry.depth * 14;
-            const nodeBusy = () => isNodeLoading(meta);
-            return (
-              <View
-                testID={entry.id}
-                class="h-[27px] w-full flex-row items-center gap-1.5 px-1.5"
-                style={{ paddingLeft: indent + 6 }}
-                tooltip={entry.label ? <AppTooltip text={entry.label} /> : undefined}
-                onContextMenu={(e) => {
-                  selected.set(entry.id);
-                  openMenu(metaMap.get(entry.id) ?? meta, e.pagePosition);
-                }}
-              >
-                <If when={entry.folder}>
-                  <Icon
-                    name="chevron-right"
-                    size={12}
-                    tone="muted-foreground"
-                    class="transition-transform duration-120 group-aria-expanded:rotate-90"
-                  />
-                </If>
-                <If when={!entry.folder}>
-                  <View class="w-3" />
-                </If>
-                <If when={meta?.type === "connection" && Boolean(meta.color)}>
-                  <View
-                    class="size-2 rounded-full"
-                    style={{ backgroundColor: meta?.color ?? undefined }}
-                  />
-                </If>
-                <ConnectionGlyph meta={meta} />
-                <Text class="flex-1 truncate text-[12.5px] text-sidebar-foreground">
-                  {entry.label}
-                </Text>
-                <If when={nodeBusy()}>
-                  <LoadingIndicator />
-                </If>
-                <ConnectionLiveDot meta={meta} busy={nodeBusy} />
-                <If when={(meta?.type === "category" || meta?.type === "queries-category") && (meta.count ?? 0) > 0}>
-                  <Badge label={String(meta?.count ?? 0)} tone="neutral" />
-                </If>
-              </View>
-            );
-          }}
-        />
-      </If>
+  const openRailItemMenu = (
+    entryKey: string,
+    pos: { x: number; y: number },
+  ) => {
+    showContextMenu(
+      [
+        {
+          label: t("connection_manager.remove_from_workspace"),
+          onSelect: () => removeOpenedDatabaseFromSession(session, entryKey),
+        },
+        { type: "separator" },
+        {
+          label: t("connection_manager.open_connection_title"),
+          onSelect: () => session.openConnectionPickerOpen.set(true),
+        },
+        {
+          label: t("connection_manager.open_database_title"),
+          onSelect: () => session.openDatabasePickerOpen.set(true),
+        },
+      ],
+      pos,
+    );
+  };
 
-      <If when={connections().length === 0 && groups().length === 0}>
-        <View class="flex-1 items-center justify-center gap-2 px-5">
-          <Icon name="database" size={22} tone="muted-foreground" />
-          <Text class="text-center text-xs text-muted-foreground">
-            {t("navigator.empty_title")}
-          </Text>
-        </View>
-      </If>
+  const openAddItemMenu = (pos: { x: number; y: number }) => {
+    const conn = currentConn();
+    const db = currentDb();
+    if (!conn) return;
+    const sc = conn.dialect === "postgres" ? session.activeSchema() ?? "public" : null;
+    showContextMenu(
+      [
+        {
+          label: t("navigator.action_new_query"),
+          onSelect: () => openQueryTabForConnection(conn.id, db),
+        },
+        conn.dialect !== "redis" && db
+          ? {
+              label: t("navigator.action_new_table"),
+              onSelect: () => openDesignerTab(conn.id, "table", "", db, sc),
+            }
+          : null,
+        conn.dialect !== "sqlite" && conn.dialect !== "redis"
+          ? {
+              label: t("navigator.action_new_database"),
+              onSelect: () => openCreateDatabaseDialog(conn.id),
+            }
+          : null,
+        conn.dialect === "postgres" && db
+          ? {
+              label: t("navigator.action_new_schema"),
+              onSelect: () => openCreateSchemaDialog(conn.id, db),
+            }
+          : null,
+      ],
+      pos,
+    );
+  };
 
-      {/* Navicat-style bottom search & refresh bar (exact h-10 alignment with TableBottomBar) */}
-      <View class="h-10 flex-row items-center gap-1 border-t border-hairline bg-transparent px-2">
-        <SearchInput
-          glass
-          value={filter()}
-          onChange={setFilterDebounced}
-          placeholder={t("navigator.search_placeholder")}
-          class="flex-1"
-        />
-        <RefreshButton
-          loading={(() => {
-            const cid = activeConnectionId();
-            if (!cid) return false;
-            return Boolean(connectingIds()[cid] || loadingScopes()[`dbs:${cid}`]);
-          })()}
-          size="xs"
-          accessibilityLabel={t("common.refresh")}
-          tooltip={t("common.refresh")}
-          onPress={() => {
-            const cid = activeConnectionId();
-            if (cid && connectedStatus()[cid]) void refreshDatabases(cid);
-          }}
-        />
+  const currentQueries = computed(() => {
+    const conn = currentConn();
+    const db = currentDb();
+    if (!conn || !db) return [];
+    const sc = conn.dialect === "postgres" ? session.activeSchema() ?? "public" : null;
+    const list = savedQueriesByScope()[queryScopeKey(conn.id, db, sc)] ?? [];
+    const q = debouncedFilter().trim().toLowerCase();
+    if (!q) return list;
+    return list.filter((item) => item.name.toLowerCase().includes(q));
+  });
+
+  const filteredHistory = computed(() => {
+    const conn = currentConn();
+    const q = debouncedFilter().trim().toLowerCase();
+    return sqlHistory().filter((entry) => {
+      if (conn && entry.connectionId && entry.connectionId !== conn.id) return false;
+      if (!q) return true;
+      return entry.sql.toLowerCase().includes(q);
+    });
+  });
+
+  const searchPlaceholder = () => {
+    const tab = activeTab();
+    if (tab === "queries") return t("navigator.search_queries_placeholder");
+    if (tab === "history") return t("navigator.search_history_placeholder");
+    return t("navigator.search_items_placeholder");
+  };
+
+  const handleRefresh = () => {
+    const conn = currentConn();
+    const db = currentDb();
+    if (!conn) return;
+    if (activeTab() === "history") {
+      refreshSqlHistory();
+      return;
+    }
+    if (activeTab() === "queries" && db) {
+      const sc = conn.dialect === "postgres" ? session.activeSchema() ?? "public" : null;
+      refreshSavedQueries(conn.id, db, sc);
+      return;
+    }
+    void refreshDatabases(conn.id);
+    if (db && conn.dialect !== "redis") {
+      const sc = conn.dialect === "postgres" ? session.activeSchema() ?? "public" : null;
+      void refreshAllObjects(conn.id, db, sc);
+    }
+  };
+
+  const isLoadingDbs = () => {
+    const conn = currentConn();
+    return Boolean(conn && loadingScopes()[`dbs:${conn.id}`]);
+  };
+
+  const renderNoActiveConnection = () => (
+    <View testID="navigator" class="flex-1 items-center justify-center gap-3 px-4 py-8">
+      <Icon name="database" size={24} tone="muted-foreground" />
+      <View class="items-center gap-1">
+        <Text class="text-center text-xs font-semibold text-foreground">
+          {t("navigator.no_active_connection_title")}
+        </Text>
+        <Text class="text-center text-[11px] leading-4 text-muted-foreground">
+          {t("navigator.no_active_connection_hint")}
+        </Text>
       </View>
-
-      <ModalDialog
-        open={groupModalOpen()}
-        onClose={() => groupModal.set({ open: false, id: "", name: "" })}
-        title={groupModal().id ? t("common.rename") : t("ctx.new_group")}
-        size="sm"
-        footer={
-          <View class="flex-row items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              label={t("common.cancel")}
-              onPress={() => groupModal.set({ open: false, id: "", name: "" })}
-            />
-            <Button
-              variant="primary"
-              size="sm"
-              label={t("common.save")}
-              onPress={() => {
-                const gm = groupModal();
-                saveConnectionGroup(gm.name, gm.id, gm.id ? undefined : (gm.parentId ?? null));
-                groupModal.set({ open: false, id: "", name: "", parentId: null });
-              }}
-            />
-          </View>
-        }
-      >
-        <Field
-          label={t("common.name")}
-          value={groupModal().name}
-          onChange={(name) => groupModal.update((g) => ({ ...g, name }))}
-          autoFocus
-        />
-      </ModalDialog>
-
-      <ModalDialog
-        open={renameQueryOpen()}
-        onClose={() => renameQueryModal.update((m) => ({ ...m, open: false, error: null }))}
-        title={t("common.rename")}
-        size="sm"
-        footer={
-          <View class="flex-row items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              label={t("common.cancel")}
-              onPress={() => renameQueryModal.update((m) => ({ ...m, open: false, error: null }))}
-            />
-            <Button
-              variant="primary"
-              size="sm"
-              label={t("common.save")}
-              disabled={!renameQueryModal().newName.trim()}
-              onPress={() => {
-                const m = renameQueryModal();
-                try {
-                  renameSavedQueryFile(m.connectionId, m.database, m.schema, m.oldName, m.newName.trim());
-                  renameQueryModal.update((prev) => ({ ...prev, open: false, error: null }));
-                } catch (err) {
-                  renameQueryModal.update((prev) => ({
-                    ...prev,
-                    error: err instanceof Error ? err.message : String(err),
-                  }));
-                }
-              }}
-            />
-          </View>
-        }
-      >
-        <View class="gap-2">
-          <Field
-            label={t("query.save_name_label")}
-            value={renameQueryModal().newName}
-            onChange={(newName) => renameQueryModal.update((m) => ({ ...m, newName, error: null }))}
-            autoFocus
-          />
-          <If when={renameQueryModal().error}>
-            {(err) => <ErrorBanner message={err()} variant="inline" />}
-          </If>
-        </View>
-      </ModalDialog>
-
-      <ConfirmDialog
-        open={pendingConfirm() !== null}
-        onClose={() => pendingConfirm.set(null)}
-        onConfirm={() => {
-          const act = pendingConfirm();
-          if (!act) return;
-          confirmBusy.set(true);
-          void Promise.resolve()
-            .then(() => act.run())
-            .finally(() => {
-              confirmBusy.set(false);
-              pendingConfirm.set(null);
-            });
-        }}
-        title={pendingConfirm()?.title ?? ""}
-        body={pendingConfirm()?.body ?? ""}
-        confirmLabel={pendingConfirm()?.confirmLabel ?? t("common.delete")}
-        cancelLabel={t("common.cancel")}
-        destructive
-        busy={confirmBusy()}
+      <Button
+        testID="navigator-open-connections-btn"
+        size="xs"
+        variant="primary"
+        icon="link"
+        label={t("navigator.open_connections_cta")}
+        onPress={openConnectionManager}
       />
     </View>
+  );
+
+  const renderQueriesPane = () => {
+    const conn = currentConn();
+    const db = currentDb();
+    const list = currentQueries();
+    if (!conn || !db || list.length === 0) {
+      return (
+        <View class="flex-1 items-center justify-center gap-2 px-4 py-10">
+          <Icon name="file-code" size={20} tone="muted-foreground" />
+          <Text class="text-xs font-medium text-foreground">{t("navigator.no_queries_title")}</Text>
+          <Text class="text-center text-[11px] text-muted-foreground">
+            {t("navigator.no_queries_hint")}
+          </Text>
+        </View>
+      );
+    }
+    const sc = conn.dialect === "postgres" ? session.activeSchema() ?? "public" : undefined;
+    return (
+      <Scroll class="flex-1" contentClass="gap-0.5 p-1.5">
+        {list.map((qf) => (
+          <BaseButton
+            onPress={() => openSavedQueryTab(conn.id, db, sc, qf.name)}
+            onContextMenu={(e) =>
+              openMenu(
+                {
+                  type: "saved-query",
+                  connectionId: conn.id,
+                  database: db,
+                  schema: sc,
+                  name: qf.name,
+                },
+                e.pagePosition,
+              )
+            }
+            class="flex-row items-center gap-2 rounded-md px-2 py-1.5 hover:bg-foreground/8"
+          >
+            <Icon name="file-code" size={13} tone="primary" />
+            <Text class="min-w-0 flex-1 truncate text-xs text-foreground">{qf.name}</Text>
+          </BaseButton>
+        ))}
+      </Scroll>
+    );
+  };
+
+  const renderHistoryPane = () => {
+    const conn = currentConn();
+    const db = currentDb();
+    const list = filteredHistory();
+    if (list.length === 0) {
+      return (
+        <View class="flex-1 items-center justify-center gap-2 px-4 py-10">
+          <Icon name="clock" size={20} tone="muted-foreground" />
+          <Text class="text-xs font-medium text-foreground">{t("navigator.no_history_title")}</Text>
+          <Text class="text-center text-[11px] text-muted-foreground">
+            {t("navigator.no_history_hint")}
+          </Text>
+        </View>
+      );
+    }
+    return (
+      <Scroll class="flex-1" contentClass="gap-1 p-1.5">
+        {list.map((entry) => (
+          <BaseButton
+            onPress={() => {
+              if (!conn) return;
+              openTabInSession(session, {
+                id: `query-hist-${Date.now()}`,
+                kind: "query",
+                title: t("query.untitled"),
+                connectionId: conn.id,
+                database: entry.database ?? db ?? undefined,
+                initialSql: entry.sql,
+              });
+            }}
+            class="gap-1 rounded-md border border-transparent px-2 py-1.5 hover:border-hairline hover:bg-foreground/8"
+          >
+            <Text class="line-clamp-2 font-mono text-[11px] text-foreground">
+              {entry.sql.replace(/\s+/g, " ").trim()}
+            </Text>
+            <View class="flex-row items-center justify-between">
+              <Text class="text-[10px] text-muted-foreground">{entry.database ?? ""}</Text>
+              <Text class="font-mono text-[10px] text-muted-foreground">{entry.elapsedMs}ms</Text>
+            </View>
+          </BaseButton>
+        ))}
+      </Scroll>
+    );
+  };
+
+  const renderRedisItemsPane = () => {
+    const conn = currentConn();
+    const db = currentDb();
+    if (!conn) return null;
+    const dbs = currentDatabases();
+    return (
+      <Scroll class="flex-1" contentClass="gap-0.5 p-1.5">
+        {dbs.map((item) => {
+          const active = () => item.name === db;
+          return (
+            <BaseButton
+              onPress={() => {
+                session.activeDatabase.set(item.name);
+                openRedisBrowserTab(conn.id, parseRedisDbIndex(item.name));
+              }}
+              class={`flex-row items-center justify-between rounded-md px-2 py-1.5 ${
+                active() ? "bg-foreground/14" : "hover:bg-foreground/8"
+              }`}
+            >
+              <View class="flex-row items-center gap-2">
+                <Icon name="database" size={13} tone={active() ? "primary" : "muted-foreground"} />
+                <Text class="text-xs text-foreground">{item.name}</Text>
+              </View>
+              <If when={item.count !== undefined}>
+                <Text class="font-mono text-[10px] text-muted-foreground">{item.count}</Text>
+              </If>
+            </BaseButton>
+          );
+        })}
+      </Scroll>
+    );
+  };
+
+  return (
+    <If when={currentConn()} else={renderNoActiveConnection()}>
+      {(conn) => (
+        <View testID="navigator" class="flex-1 flex-row border-r border-hairline bg-transparent">
+          {/* Far-left narrow rail: only shown when >= 2 databases are opened in this workspace */}
+          <If when={session.openedDatabases().length > 1}>
+            <View
+              testID="navigator-db-rail"
+              class="w-[62px] shrink-0 border-r border-hairline bg-foreground/[0.03]"
+            >
+              <Scroll class="flex-1" contentClass="items-center gap-1.5 px-1 py-2">
+                <If when={isLoadingDbs()}>
+                  <View class="py-2">
+                    <Spinner size={12} tone="primary" />
+                  </View>
+                </If>
+                {session.openedDatabases().map((opened) => {
+                  const entryConn = getConnectionById(opened.connectionId);
+                  const isSelectedDb = () =>
+                    openedDbKey(session.activeConnectionId() ?? "", currentDb() ?? "") ===
+                    opened.key;
+                  const tipLabel = entryConn
+                    ? `${opened.database} · ${entryConn.name}`
+                    : opened.database;
+                  return (
+                    <BaseButton
+                      testID={`navigator-db-rail-${opened.database}`}
+                      tooltip={<AppTooltip text={tipLabel} />}
+                      onPress={() => {
+                        if (entryConn) selectConnectionInspector(entryConn);
+                        if (entryConn?.dialect === "redis") {
+                          session.activeConnectionId.set(opened.connectionId);
+                          session.activeDatabase.set(opened.database);
+                          openRedisBrowserTab(opened.connectionId, parseRedisDbIndex(opened.database));
+                        } else {
+                          void openDatabaseInSession(
+                            session,
+                            opened.connectionId,
+                            opened.database,
+                            opened.schema,
+                          );
+                        }
+                      }}
+                      onContextMenu={(e) => openRailItemMenu(opened.key, e.pagePosition)}
+                      class={`w-full items-center gap-1 rounded-lg px-1 py-1.5 ${
+                        isSelectedDb() ? "bg-foreground/14" : "hover:bg-foreground/8"
+                      }`}
+                    >
+                      <Icon
+                        name="database"
+                        size={16}
+                        tone={isSelectedDb() ? "primary" : "muted-foreground"}
+                      />
+                      <Text
+                        class={`w-full truncate text-center text-[10px] leading-3 ${
+                          isSelectedDb() ? "font-semibold text-foreground" : "text-muted-foreground"
+                        }`}
+                      >
+                        {opened.database}
+                      </Text>
+                    </BaseButton>
+                  );
+                })}
+              </Scroll>
+            </View>
+          </If>
+
+          {/* Right main sidebar: Items / Queries / History */}
+          <View class="min-w-0 flex-1 bg-transparent">
+            <View class="flex-row items-center gap-1 border-b border-hairline px-2 py-1.5">
+              {(
+                [
+                  { id: "items", label: () => t("navigator.tab_items") },
+                  { id: "queries", label: () => t("navigator.tab_queries") },
+                  { id: "history", label: () => t("navigator.tab_history") },
+                ] as Array<{ id: SidebarTab; label: () => string }>
+              ).map((seg) => {
+                const selectedSeg = () => activeTab() === seg.id;
+                return (
+                  <BaseButton
+                    testID={`navigator-tab-${seg.id}`}
+                    onPress={() => activeTab.set(seg.id)}
+                    class={`flex-1 items-center justify-center rounded-md py-1 ${
+                      selectedSeg()
+                        ? isMac
+                          ? "bg-foreground/14"
+                          : "bg-accent"
+                        : "hover:bg-foreground/8"
+                    }`}
+                  >
+                    <Text
+                      class={`text-[11.5px] ${
+                        selectedSeg()
+                          ? "font-semibold text-foreground"
+                          : "font-medium text-muted-foreground"
+                      }`}
+                    >
+                      {seg.label()}
+                    </Text>
+                  </BaseButton>
+                );
+              })}
+            </View>
+
+            <View class="border-b border-hairline px-2 py-1.5">
+              <SearchInput
+                glass
+                value={filter()}
+                onChange={(v) => setFilterDebounced(v)}
+                placeholder={searchPlaceholder()}
+                accessibilityLabel={searchPlaceholder()}
+              />
+            </View>
+
+            <View class="flex-1">
+              {activeTab() === "items" &&
+                (conn().dialect === "redis" ? (
+                  renderRedisItemsPane()
+                ) : (
+                  <NavTree
+                    items={treeItems()}
+                    selected={selected()}
+                    onSelectedChange={(e) => {
+                      if (e.selected) handleSelect(e.selected);
+                    }}
+                    expanded={expanded()}
+                    onExpandedChange={(e) => expanded.set(e.expanded)}
+                    onExpand={(e) => handleExpand(e.id)}
+                    onAction={(e) => handleAction(e.id)}
+                    accessibilityLabel={t("shell.sidebar_title")}
+                    renderItem={(entry: TreeEntry) => {
+                      const meta = metaMap.get(entry.id);
+                      const indent = entry.depth * 14;
+                      const busy = () => isNodeLoading(meta);
+                      return (
+                        <View
+                          testID={entry.id}
+                          class="h-[27px] w-full flex-row items-center gap-1.5 px-1.5"
+                          style={{ paddingLeft: indent + 6 }}
+                          tooltip={<AppTooltip text={entry.label} />}
+                          onContextMenu={(e) => {
+                            selected.set(entry.id);
+                            openMenu(metaMap.get(entry.id) ?? meta, e.pagePosition);
+                          }}
+                        >
+                          <If when={entry.folder}>
+                            <Icon
+                              name="chevron-right"
+                              size={12}
+                              tone="muted-foreground"
+                              class="transition-transform duration-120 group-aria-expanded:rotate-90"
+                            />
+                          </If>
+                          <If when={!entry.folder}>
+                            <View class="w-3" />
+                          </If>
+                          <Icon
+                            name={iconForNode(meta)}
+                            size={13}
+                            tone={meta?.type === "category" ? "muted-foreground" : "primary"}
+                          />
+                          <Text class="min-w-0 flex-1 truncate text-xs text-foreground">
+                            {entry.label}
+                          </Text>
+                          <If when={busy()}>
+                            <LoadingIndicator size={11} />
+                          </If>
+                          <If when={meta?.count !== undefined && meta.count > 0}>
+                            <Text
+                              class="font-mono text-[10px] text-muted-foreground"
+                              style={{ fontVariant: ["tabular-nums"] }}
+                            >
+                              {meta?.count}
+                            </Text>
+                          </If>
+                        </View>
+                      );
+                    }}
+                  />
+                ))}
+              {activeTab() === "queries" && renderQueriesPane()}
+              {activeTab() === "history" && renderHistoryPane()}
+            </View>
+
+            <View class="flex-row items-center justify-between border-t border-hairline px-2 py-1">
+              <View class="flex-row items-center gap-1">
+                <IconButton
+                  testID="navigator-add-item"
+                  icon="plus"
+                  size="xs"
+                  iconSize={12}
+                  accessibilityLabel={t("navigator.add_new_item")}
+                  tooltip={t("navigator.add_new_item")}
+                  onPress={() => {
+                    const c = conn();
+                    const db = currentDb();
+                    if (activeTab() === "queries" || c.dialect === "redis") {
+                      openQueryTabForConnection(c.id, db);
+                    } else if (db) {
+                      const sc = c.dialect === "postgres" ? session.activeSchema() ?? "public" : null;
+                      openDesignerTab(c.id, "table", "", db, sc);
+                    }
+                  }}
+                  onContextMenu={(e) => openAddItemMenu(e.pagePosition)}
+                />
+                <Badge label={conn().name} tone="neutral" />
+              </View>
+              <RefreshButton
+                loading={isLoadingDbs()}
+                size="xs"
+                accessibilityLabel={t("common.refresh")}
+                tooltip={t("common.refresh")}
+                onPress={handleRefresh}
+              />
+            </View>
+          </View>
+
+          <ModalDialog
+            open={renameQueryOpen()}
+            onClose={() => renameQueryModal.update((m) => ({ ...m, open: false }))}
+            title={t("navigator.action_rename")}
+            size="sm"
+            footer={
+              <View class="flex-row justify-end gap-2">
+                <Button
+                  label={t("common.cancel")}
+                  onPress={() => renameQueryModal.update((m) => ({ ...m, open: false }))}
+                />
+                <Button
+                  variant="primary"
+                  label={t("common.save")}
+                  disabled={!renameQueryModal().newName.trim()}
+                  onPress={() => {
+                    const m = renameQueryModal();
+                    try {
+                      renameSavedQueryFile(
+                        m.connectionId,
+                        m.database,
+                        m.schema,
+                        m.oldName,
+                        m.newName.trim(),
+                      );
+                      renameQueryModal.update((prev) => ({ ...prev, open: false, error: null }));
+                    } catch (err) {
+                      renameQueryModal.update((prev) => ({
+                        ...prev,
+                        error: err instanceof Error ? err.message : String(err),
+                      }));
+                    }
+                  }}
+                />
+              </View>
+            }
+          >
+            <View class="gap-2">
+              <Field
+                label={t("query.save_name_label")}
+                value={renameQueryModal().newName}
+                onChange={(newName) =>
+                  renameQueryModal.update((m) => ({ ...m, newName, error: null }))
+                }
+                autoFocus
+              />
+              <If when={renameQueryModal().error}>
+                {(err) => <ErrorBanner message={err()} variant="inline" />}
+              </If>
+            </View>
+          </ModalDialog>
+
+          <ConfirmDialog
+            open={pendingConfirm() !== null}
+            onClose={() => pendingConfirm.set(null)}
+            onConfirm={() => {
+              const act = pendingConfirm();
+              if (!act) return;
+              confirmBusy.set(true);
+              void Promise.resolve()
+                .then(() => act.run())
+                .finally(() => {
+                  confirmBusy.set(false);
+                  pendingConfirm.set(null);
+                });
+            }}
+            title={pendingConfirm()?.title ?? ""}
+            body={pendingConfirm()?.body ?? ""}
+            confirmLabel={pendingConfirm()?.confirmLabel ?? t("common.delete")}
+            cancelLabel={t("common.cancel")}
+            destructive
+            busy={confirmBusy()}
+          />
+        </View>
+      )}
+    </If>
   );
 }

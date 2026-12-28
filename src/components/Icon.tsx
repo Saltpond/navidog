@@ -51,6 +51,7 @@ import {
   PanelRight,
   Pencil,
   Play,
+  Plug,
   Plus,
   RefreshCw,
   Save,
@@ -104,6 +105,7 @@ export type IconName =
   | "sidebar-right"
   | "key"
   | "link"
+  | "plug"
   | "trash"
   | "edit"
   | "copy"
@@ -179,6 +181,7 @@ const LUCIDE_MAP: Record<IconName, string> = {
   "sidebar-right": PanelRight,
   key: Key,
   link: Link,
+  plug: Plug,
   trash: Trash2,
   edit: Pencil,
   copy: Copy,

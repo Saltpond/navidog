@@ -7,6 +7,7 @@ import { updateSettings } from "../../stores/settings";
 import { runUpdateCheck } from "../../stores/updater";
 import {
   commandPaletteOpen,
+  openConnectionManager,
   openNewConnectionDialog,
   openSettings,
   quickOpenOpen,
@@ -26,6 +27,7 @@ export interface QuickObjectEntry {
 }
 
 const COMMAND_ICONS: Record<string, IconName> = {
+  "connection-manager": "database",
   "new-connection": "plus",
   "new-query": "terminal",
   "toggle-sidebar": "sidebar-left",
@@ -52,6 +54,13 @@ export function CommandPalettes() {
   const quickQuery = signal("");
 
   const commandItems = (): CommandItem[] => [
+    {
+      id: "connection-manager",
+      label: t("command.cmd_connection_manager"),
+      group: t("command.group_actions"),
+      shortcut: SHORTCUTS.connectionManager,
+      keywords: ["connections", "manager", "saved", "database", "open"],
+    },
     {
       id: "new-connection",
       label: t("command.cmd_new_connection"),
@@ -152,6 +161,9 @@ export function CommandPalettes() {
 
   const handleCommand = (id: string) => {
     switch (id) {
+      case "connection-manager":
+        openConnectionManager();
+        break;
       case "new-connection":
         openNewConnectionDialog();
         break;

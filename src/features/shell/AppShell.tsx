@@ -13,7 +13,7 @@ import {
   type IconName,
 } from "../../components";
 import { showContextMenu } from "../../lib/contextMenu";
-import { bindDesktopMenu, bindGlobalShortcuts, registerGlobalActionHandlers } from "../../lib/shortcuts";
+import { registerGlobalActionHandlers } from "../../lib/shortcuts";
 import {
   activeConnectionId,
   activeDatabase,
@@ -22,14 +22,10 @@ import {
   connectionErrorById,
   connections,
   connectToConnection,
-  loadConnectionStore,
   loadingScopes,
   openQueryTabForConnection,
 } from "../../stores/connections";
-import { bindSettingsEffects, hydrateSettings, settings } from "../../stores/settings";
-import { runUpdateCheck } from "../../stores/updater";
 import {
-  activeTabId,
   AI_PANEL_ID,
   canDetachTab,
   closeAllWorkspaceTabs,
@@ -37,28 +33,30 @@ import {
   detachWorkspaceTab,
   handleWorkspacePanelRemoved,
   requestCloseWorkspaceTab,
-  dockLayout,
   duplicateWorkspaceTab,
-  hydrateWorkspace,
   INSPECTOR_PANEL_ID,
   isDockUtilityPanel,
   isPanelInSideDock,
   isSingleTabSideDockPanel,
   NAVIGATOR_PANEL_ID,
   OBJECTS_HOME_TAB_ID,
-  scheduleWorkspacePersist,
-  setDockLayoutPersisted,
   statusInfo,
-  tabsById,
   type WorkspaceTab,
 } from "../../stores/workspace";
+import {
+  closeTabInSession,
+  getFocusedWorkspaceSession,
+  mainWorkspaceSession,
+  setActiveTabInSession,
+  setDockLayoutInSession,
+  type WorkspaceSession,
+} from "../../stores/workspaceSessions";
 import { AiAssistantPanel } from "../ai/AiAssistantPanel";
 import { CommandPalettes } from "../command-palette/CommandPalettes";
 import {
-  ConnectionDialog,
-  MasterUnlockDialog,
-  PasswordPromptDialog,
-} from "../connections/ConnectionDialog";
+  OpenConnectionPickerModal,
+  OpenDatabasePickerModal,
+} from "../connections/WorkspacePickers";
 import { ObjectDdlDesigner } from "../designer/ObjectDdlDesigner";
 import { TableDesigner } from "../designer/TableDesigner";
 import { InspectorPanel } from "../inspector/InspectorPanel";
@@ -73,7 +71,6 @@ import { RedisMonitorView } from "../redis/RedisMonitorView";
 import { RedisPubSubView } from "../redis/RedisPubSubView";
 import { RedisServerInfoView } from "../redis/RedisServerInfoView";
 import { parseRedisDbIndex } from "../redis/redisUtils";
-import { SettingsDialog } from "../settings/SettingsDialog";
 import { TableViewer } from "../table-viewer/TableViewer";
 import { DetachedTabWindows } from "./DetachedTabWindows";
 import { TitleBar } from "./TitleBar";
@@ -81,6 +78,7 @@ import { UnsavedTabCloseDialog } from "./UnsavedTabCloseDialog";
 import { WelcomeSurface } from "./WelcomeSurface";
 
 export interface AppShellSlots {
+  session?: WorkspaceSession;
   renderSidebar?: () => JSX.Element;
   renderInspector?: () => JSX.Element;
   renderTabContent?: (tab: WorkspaceTab) => JSX.Element;
@@ -219,13 +217,13 @@ function ConnectedTabGate(props: { tab: WorkspaceTab; children: JSX.Element }) {
 }
 
 /** Reactive pinned home tab content — swaps between WelcomeSurface, RedisDatabasesHomeView, and ObjectListView. */
-function ObjectsHomePanel() {
+function ObjectsHomePanel(props: { session: WorkspaceSession }) {
   const isConnected = () => {
-    const cid = activeConnectionId();
+    const cid = props.session.activeConnectionId();
     return Boolean(cid && connectedStatus()[cid]);
   };
   const activeRedisConnId = () => {
-    const cid = activeConnectionId();
+    const cid = props.session.activeConnectionId();
     if (!cid || !connectedStatus()[cid]) return null;
     const cfg = connections().find((c) => c.id === cid);
     return cfg?.dialect === "redis" ? cid : null;
@@ -235,7 +233,7 @@ function ObjectsHomePanel() {
     <If when={isConnected()} else={<WelcomeSurface />}>
       <If
         when={activeRedisConnId()}
-        else={<ObjectListView tab={HOME_OBJECTS_TAB} syncedCategory />}
+        else={<ObjectListView tab={HOME_OBJECTS_TAB} syncedCategory session={props.session} />}
       >
         {(cid) => <RedisDatabasesHomeView connectionId={cid()} />}
       </If>
@@ -244,9 +242,9 @@ function ObjectsHomePanel() {
 }
 
 /** Compact bottom status bar with live connection dot, global loading indicator, and row/latency metrics. */
-function StatusBar() {
+function StatusBar(props: { session: WorkspaceSession }) {
   const effectiveStatus = computed(() => {
-    const id = activeConnectionId();
+    const id = props.session.activeConnectionId();
     const status = id ? connectedStatus()[id] : undefined;
     const cfg = id ? connections().find((c) => c.id === id) : undefined;
     const connected = Boolean(status);
@@ -332,56 +330,52 @@ function StatusBar() {
 }
 
 export function AppShell(props: AppShellSlots) {
-  bindSettingsEffects();
-  void hydrateSettings().then(() => {
-    if (settings().autoCheckUpdates) {
-      void runUpdateCheck(true);
-    }
-  });
-  void hydrateWorkspace();
-  loadConnectionStore();
-  bindDesktopMenu();
+  const session = props.session ?? mainWorkspaceSession;
 
-  registerGlobalActionHandlers({
-    onNewQuery: () => openQueryTabForConnection(activeConnectionId(), activeDatabase()),
-  });
-
-  const unbindShortcuts = bindGlobalShortcuts();
-  cleanup(unbindShortcuts);
+  if (session.isMain) {
+    registerGlobalActionHandlers({
+      onNewQuery: () => {
+        const active = getFocusedWorkspaceSession();
+        openQueryTabForConnection(active.activeConnectionId(), active.activeDatabase());
+      },
+    });
+  }
 
   const openTabContextMenu = (panelId: string, pagePos: { x: number; y: number }) => {
     const isHome = panelId === OBJECTS_HOME_TAB_ID;
-    const tab = tabsById()[panelId];
-    const hasOtherTabs = Object.keys(tabsById()).some((id) => id !== panelId);
+    const tab = session.tabsById()[panelId];
+    const hasOtherTabs = Object.keys(session.tabsById()).some((id) => id !== panelId);
     showContextMenu(
       [
         !isHome
           ? {
               label: t("menu.close_tab"),
               shortcut: "mod+w",
-              onSelect: () => requestCloseWorkspaceTab(panelId),
+              onSelect: () => closeTabInSession(session, panelId),
             }
           : null,
-        {
-          label: t("menu.close_other_tabs"),
-          disabled: !hasOtherTabs,
-          onSelect: () => closeOtherWorkspaceTabs(panelId),
-        },
-        {
-          label: t("menu.close_all_tabs"),
-          disabled: Object.keys(tabsById()).length === 0,
-          onSelect: () => closeAllWorkspaceTabs(),
-        },
-        tab
-          ? { type: "separator" as const }
+        session.isMain
+          ? {
+              label: t("menu.close_other_tabs"),
+              disabled: !hasOtherTabs,
+              onSelect: () => closeOtherWorkspaceTabs(panelId),
+            }
           : null,
-        tab
+        session.isMain
+          ? {
+              label: t("menu.close_all_tabs"),
+              disabled: Object.keys(session.tabsById()).length === 0,
+              onSelect: () => closeAllWorkspaceTabs(),
+            }
+          : null,
+        session.isMain && tab ? { type: "separator" as const } : null,
+        session.isMain && tab
           ? {
               label: t("menu.duplicate_tab"),
               onSelect: () => duplicateWorkspaceTab(panelId),
             }
           : null,
-        desktopAvailable && tab
+        session.isMain && desktopAvailable && tab
           ? {
               label: t("menu.detach_tab"),
               disabled: !canDetachTab(panelId).ok,
@@ -479,23 +473,26 @@ export function AppShell(props: AppShellSlots) {
       testID="navidog-shell"
       class={`flex-1 ${isMac ? "bg-transparent" : "bg-background"}`}
     >
-      <TitleBar />
+      <TitleBar session={session} />
 
       {/* Unified DockArea: vibrant draggable left/right utility docks (collapsing tab bar when single-tab) + opaque center workspace */}
       <DockWorkspace
-        layout={dockLayout()}
-        onLayoutChange={({ layout }) => setDockLayoutPersisted(layout)}
+        layout={session.dockLayout()}
+        onLayoutChange={({ layout }) => setDockLayoutInSession(session, layout)}
         onPanelActiveChange={({ panel, active }) => {
           if (active && !isDockUtilityPanel(panel)) {
-            activeTabId.set(panel);
-            scheduleWorkspacePersist();
+            setActiveTabInSession(session, panel);
           }
         }}
         onPanelRemove={({ panel }) => {
-          handleWorkspacePanelRemoved(panel);
+          if (session.isMain) {
+            handleWorkspacePanelRemoved(panel);
+          } else {
+            closeTabInSession(session, panel);
+          }
         }}
         onPanelDropOutside={({ panel, screenPoint }) => {
-          if (desktopAvailable) {
+          if (session.isMain && desktopAvailable) {
             detachWorkspaceTab(panel, screenPoint);
           }
         }}
@@ -504,7 +501,7 @@ export function AppShell(props: AppShellSlots) {
           { id: NAVIGATOR_PANEL_ID, closable: false, zoomable: false },
           { id: INSPECTOR_PANEL_ID, closable: false, zoomable: false },
           { id: AI_PANEL_ID, closable: false, zoomable: false },
-          ...Object.values(tabsById())
+          ...Object.values(session.tabsById())
             .filter((tab) => tab.dirty)
             .map((tab) => ({ id: tab.id, closable: false })),
         ]}
@@ -514,7 +511,7 @@ export function AppShell(props: AppShellSlots) {
           </View>
         )}
         renderToolbar={(dockTab) => {
-          const layout = dockLayout();
+          const layout = session.dockLayout();
           if (isSingleTabSideDockPanel(layout, dockTab.panel)) {
             return <View class="hidden" />;
           }
@@ -528,7 +525,7 @@ export function AppShell(props: AppShellSlots) {
           );
         }}
         renderTab={(dockTab) => {
-          const layout = dockLayout();
+          const layout = session.dockLayout();
           if (isSingleTabSideDockPanel(layout, dockTab.panel)) {
             return <View class="hidden" />;
           }
@@ -579,7 +576,7 @@ export function AppShell(props: AppShellSlots) {
           }
           if (dockTab.panel === OBJECTS_HOME_TAB_ID) {
             const isRedisHome = () => {
-              const cid = activeConnectionId();
+              const cid = session.activeConnectionId();
               if (!cid || !connectedStatus()[cid]) return false;
               return connections().find((c) => c.id === cid)?.dialect === "redis";
             };
@@ -601,7 +598,7 @@ export function AppShell(props: AppShellSlots) {
               </View>
             );
           }
-          const tab = tabsById()[dockTab.panel];
+          const tab = session.tabsById()[dockTab.panel];
           return (
             <View class={`h-[34px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
               <View
@@ -632,7 +629,7 @@ export function AppShell(props: AppShellSlots) {
                     size="xs"
                     hitSlop={4}
                     accessibilityLabel={t("menu.close_tab")}
-                    onPress={() => requestCloseWorkspaceTab(dockTab.panel)}
+                    onPress={() => closeTabInSession(session, dockTab.panel)}
                     class="size-5 shrink-0 rounded-[4px]"
                   />
                 </View>
@@ -655,7 +652,7 @@ export function AppShell(props: AppShellSlots) {
           if (panel.id === NAVIGATOR_PANEL_ID) {
             return (
               <View macos={sidebarBackdrop} class={`flex-1 ${sidebarSurface}`}>
-                {props.renderSidebar ? props.renderSidebar() : <NavigatorTree />}
+                {props.renderSidebar ? props.renderSidebar() : <NavigatorTree session={session} />}
               </View>
             );
           }
@@ -676,11 +673,11 @@ export function AppShell(props: AppShellSlots) {
           if (panel.id === OBJECTS_HOME_TAB_ID) {
             return (
               <View class="flex-1 bg-background">
-                <ObjectsHomePanel />
+                <ObjectsHomePanel session={session} />
               </View>
             );
           }
-          const tab = tabsById()[panel.id];
+          const tab = session.tabsById()[panel.id];
           if (!tab) {
             return (
               <View class="flex-1 bg-background">
@@ -692,17 +689,19 @@ export function AppShell(props: AppShellSlots) {
         }}
       />
 
-      <StatusBar />
+      <StatusBar session={session} />
 
-      {/* Global overlays & native secondary windows */}
-      <UnsavedTabCloseDialog />
-      <CommandPalettes />
-      <SettingsDialog />
-      <ConnectionDialog />
-      <DetachedTabWindows tabIcon={tabIcon} renderTabBody={renderTabBody} />
-      <PasswordPromptDialog />
-      <MasterUnlockDialog />
-      <CreateDbSchemaDialog />
+      {/* Workspace overlays & detached tab windows */}
+      <OpenConnectionPickerModal session={session} />
+      <OpenDatabasePickerModal session={session} />
+      {session.isMain && (
+        <>
+          <UnsavedTabCloseDialog />
+          <CommandPalettes />
+          <DetachedTabWindows tabIcon={tabIcon} renderTabBody={renderTabBody} />
+          <CreateDbSchemaDialog />
+        </>
+      )}
       {props.renderOverlays?.()}
     </View>
   );

@@ -7,6 +7,8 @@ import {
   requestCloseWorkspaceTab,
   commandPaletteOpen,
   cycleWorkspaceTab,
+  openConnectionManager,
+  openMainWindow,
   openNewConnectionDialog,
   openSettings,
   openWorkspaceTab,
@@ -17,10 +19,17 @@ import {
   toggleInspector,
   toggleSidebar,
 } from "../stores/workspace";
+import {
+  closeTabInSession,
+  getFocusedWorkspaceSession,
+  toggleInspectorInSession,
+  toggleSidebarInSession,
+} from "../stores/workspaceSessions";
 
 export const SHORTCUTS = {
   commandPalette: "mod+k",
   quickOpen: "mod+p",
+  connectionManager: "mod+n",
   newConnection: "mod+shift+n",
   newQuery: "mod+t",
   closeTab: "mod+w",
@@ -83,6 +92,7 @@ function triggerSecondaryRunOrApply(): void {
 }
 
 export function triggerNewQuery(): void {
+  openMainWindow();
   if (activeHandlers.onNewQuery) {
     activeHandlers.onNewQuery();
     return;
@@ -102,15 +112,17 @@ export function bindGlobalShortcuts(): () => void {
     {
       [SHORTCUTS.commandPalette]: () => commandPaletteOpen.update((v) => !v),
       [SHORTCUTS.quickOpen]: () => quickOpenOpen.update((v) => !v),
+      [SHORTCUTS.connectionManager]: () => openConnectionManager(),
       [SHORTCUTS.newConnection]: () => openNewConnectionDialog(),
       [SHORTCUTS.newQuery]: () => triggerNewQuery(),
-      [SHORTCUTS.toggleSidebar]: () => toggleSidebar(),
-      [SHORTCUTS.toggleInspector]: () => toggleInspector(),
+      [SHORTCUTS.toggleSidebar]: () => toggleSidebarInSession(getFocusedWorkspaceSession()),
+      [SHORTCUTS.toggleInspector]: () => toggleInspectorInSession(getFocusedWorkspaceSession()),
       [SHORTCUTS.toggleAi]: () => toggleAiPanel(),
       [SHORTCUTS.settings]: () => openSettings("general"),
       [SHORTCUTS.closeTab]: () => {
-        const cur = activeTabId();
-        if (cur) requestCloseWorkspaceTab(cur);
+        const session = getFocusedWorkspaceSession();
+        const cur = session.activeTabId();
+        if (cur) closeTabInSession(session, cur);
       },
       [SHORTCUTS.prevTab]: () => cycleWorkspaceTab(-1),
       [SHORTCUTS.nextTab]: () => cycleWorkspaceTab(1),
@@ -165,6 +177,11 @@ export function bindDesktopMenu(): void {
       {
         label: t("menu.file"),
         submenu: [
+          {
+            label: t("menu.connection_manager"),
+            shortcut: SHORTCUTS.connectionManager,
+            onSelect: () => openConnectionManager(),
+          },
           {
             label: t("menu.new_connection"),
             shortcut: SHORTCUTS.newConnection,
