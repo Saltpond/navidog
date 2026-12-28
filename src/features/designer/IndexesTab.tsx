@@ -1,4 +1,4 @@
-import { signal, Text, View } from "nsh";
+import { effect, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Badge, Checkbox, Select, TextInput } from "../../components";
 import type { Dialect, IndexInfo, TableDraft } from "../../lib/native";
@@ -24,12 +24,22 @@ const PG_INDEX_METHODS = [
 export interface IndexesTabProps {
   dialect: Dialect;
   draft: TableDraft;
+  /** Incremented by parent when an index is appended externally (e.g. bottom bar `+ Index`). */
+  focusLastNonce?: number;
   onPatchDraft: (patch: Partial<TableDraft>) => void;
 }
 
 /** Navicat-style master-detail Indexes editor tab. */
 export function IndexesTab(props: IndexesTabProps) {
   const selectedIdx = signal(0);
+  let lastHandledFocusNonce = props.focusLastNonce ?? 0;
+
+  effect(() => {
+    const nonce = props.focusLastNonce ?? 0;
+    if (nonce === lastHandledFocusNonce) return;
+    lastHandledFocusNonce = nonce;
+    selectedIdx.set(Math.max(0, props.draft.indexes.length - 1));
+  });
   const columnNames = () => props.draft.columns.map((c) => c.name).filter(Boolean);
   const firstColumn = () => columnNames()[0] ?? "id";
 

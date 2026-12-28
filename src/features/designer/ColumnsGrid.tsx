@@ -1,4 +1,4 @@
-import { signal, Scroll, Text, View } from "nsh";
+import { effect, signal, Scroll, Text, View, type ScrollRef } from "nsh";
 import { t } from "nsh/i18n";
 import { Button, Checkbox, IconButton, Select, TextInput } from "../../components";
 import type { ColumnDraft, Dialect, TableDraft } from "../../lib/native";
@@ -23,6 +23,8 @@ import { FieldPropertiesPane } from "./FieldPropertiesPane";
 export interface ColumnsGridProps {
   dialect: Dialect;
   draft: TableDraft;
+  /** Incremented by parent when a column is appended externally (e.g. bottom bar `+ Column`). */
+  focusLastNonce?: number;
   onUpdateColumn: (idx: number, patch: Partial<ColumnDraft>) => void;
   onAddColumn: (insertAfterIdx?: number) => void;
   onMoveColumn: (idx: number, delta: -1 | 1) => void;
@@ -48,6 +50,23 @@ function parseOptionalInt(value: string): number | null | undefined {
 /** Navicat-style Master-Detail Fields editor: compact grid on top + properties pane below. */
 export function ColumnsGrid(props: ColumnsGridProps) {
   const selectedIdx = signal(0);
+  let scrollRef: ScrollRef | null = null;
+  let lastHandledFocusNonce = props.focusLastNonce ?? 0;
+
+  const scrollToEnd = () => {
+    setTimeout(() => {
+      scrollRef?.scrollTo({ y: 999999, animated: true });
+    }, 16);
+  };
+
+  effect(() => {
+    const nonce = props.focusLastNonce ?? 0;
+    if (nonce === lastHandledFocusNonce) return;
+    lastHandledFocusNonce = nonce;
+    const lastIdx = Math.max(0, props.draft.columns.length - 1);
+    selectedIdx.set(lastIdx);
+    scrollToEnd();
+  });
 
   const clampedIdx = () => clampSelection(selectedIdx(), props.draft.columns.length);
 
@@ -123,6 +142,7 @@ export function ColumnsGrid(props: ColumnsGridProps) {
   const handleAdd = () => {
     props.onAddColumn();
     selectedIdx.set(props.draft.columns.length - 1);
+    scrollToEnd();
   };
 
   const handleInsert = () => {
@@ -194,7 +214,12 @@ export function ColumnsGrid(props: ColumnsGridProps) {
         />
       </DesignerActionBar>
 
-      <Scroll class="flex-1">
+      <Scroll
+        ref={(el) => {
+          scrollRef = el;
+        }}
+        class="flex-1"
+      >
         <View class="min-w-[680px]">
           <View class="flex-row items-center gap-1.5 border-b border-hairline bg-surface-subtle/60 px-3 py-1.5">
             <Text class={`${DESIGNER_HEADER_CELL} w-6 text-center`}>#</Text>

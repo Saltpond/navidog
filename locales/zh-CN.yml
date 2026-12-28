@@ -292,8 +292,12 @@ connection:
   ai_policy_disabled: 为此连接禁用 AI
   ai_rules: AI 业务规则
   ai_rules_placeholder: 可选：自动注入该连接 AI 提示词的业务约定（如软删除条件、字段命名规范等）…
-  read_only_guard: 只读保护（禁止所有 CLI 与 MCP 写入）
-  production_guard: 生产库保护（无条件禁止 CLI 与 MCP 写入及 DDL）
+  safe_mode: 安全模式（Safe Mode）
+  safe_mode_off: 关闭（直接执行写入）
+  safe_mode_confirm: 确认模式（写入与 DDL 前预览 SQL 并确认）
+  safe_mode_strict: 严格模式（写入前需输入连接名二次确认）
+  read_only_guard: 只读保护（禁止 UI、CLI 与 MCP 写入）
+  production_guard: 生产库保护（强制启用安全模式并禁止 CLI/MCP 写入）
   test_connection: 测试连接
   testing: 正在测试…
   test_success: 连接成功（%{version}，耗时 %{ms} ms）。
@@ -482,7 +486,22 @@ grid:
   unfreeze_all: 取消全部冻结
   restore_order: 恢复默认列顺序
   columns_picker: 显示列
+  columns_short: 列
   show_all_columns: 全部显示
+  invert_columns: 反选
+  search_columns: 搜索列名或类型…
+  mode_data: 数据
+  mode_structure: 结构
+  mode_index: 索引
+  mode_triggers: 触发器
+  mode_ddl: DDL
+  mode_checks: 约束
+  add_row_short: 行
+  add_column_short: 列
+  add_index_short: 索引
+  commit_changes: 提交
+  rows_summary: "%{from}-%{to} / 共 %{total} 行"
+  rows_summary_open: "第 %{from}-%{to} 行"
   row_details: 行详情
   copy_as: 复制为
   copy_as_tsv: TSV
@@ -625,6 +644,10 @@ designer:
   triggers_count: "%{count} 个触发器"
   add_trigger: 添加触发器
   table_name_label: 表名
+  table_name_short: 表名
+  primary_short: 主键
+  search_column_placeholder: 搜索列…
+  search_index_placeholder: 搜索索引…
   table_engine_label: 存储引擎
   table_charset_label: 字符集
   table_collation_label: 排序规则
@@ -979,5 +1002,44 @@ redis:
   monitor_warning: "警告：MONITOR 会实时流式输出 Redis 处理的每一条命令，在生产高负载实例上会明显降低吞吐性能。"
   monitor_empty_title: 实时监控未启动
   monitor_empty_desc: 点击「开始监控」实时观察 Redis 服务器接收到的命令流。
+
+safe_mode:
+  option_silent: 静默模式（Silent Mode）- 直接发送查询，不弹警告
+  option_alert1: 警告模式 1（Alert Mode 1）- 发送任何查询前弹出警告确认
+  option_alert2: 警告模式 2（Alert Mode 2）- 除 SELECT/EXPLAIN/SHOW 外发送前弹出警告确认
+  option_safe1: 安全模式 1（Safe Mode 1）- 发送任何查询前需输入连接名二次确认
+  option_safe2: 安全模式 2（Safe Mode 2）- 除 SELECT/EXPLAIN/SHOW 外发送前需输入连接名二次确认
+  dialog_title: 安全模式确认
+  confirm_execute: 确认执行 SQL
+  confirm_hint: 当前连接已启用安全模式，请在执行前仔细核对以下 SQL 语句。
+  strict_hint: 严格安全模式已开启，请输入连接名称「%{name}」以确认执行。
+  type_connection_name: 请输入「%{name}」以启用执行按钮：
+  read_only_blocked: 连接「%{name}」处于只读保护模式，已阻止写入操作。
+  badge_read_only: 只读
+  badge_production: 生产
+  badge_safe: 安全模式
+  badge_strict: 严格模式
+  risk_dml: 数据写入
+  risk_read: 只读查询
+  risk_ddl: 结构变更
+  risk_destructive: 高危操作
+  action_table_edits: 提交 %{table} 的 %{count} 项暂存变更
+  action_schema_change: 应用 %{table} 的表结构变更
+  action_query_run: 执行写入类 SQL 语句
+  action_query_read: 执行 SQL 查询
+
+command_logger:
+  title: SQL 命令日志
+  subtitle: 实时记录发送至数据库会话的所有 SQL 语句
+  search_placeholder: 搜索 SQL、连接名、数据库或错误信息…
+  current_connection_only: 仅当前连接
+  errors_only: 仅看错误
+  clear: 清空
+  empty: 暂无 SQL 执行记录。
+  status_error: 失败
+  rows: "%{count} 行"
+  sql_detail: SQL 详情
+  copy_sql: 复制 SQL
+  open_in_query: 在查询台打开
 
 

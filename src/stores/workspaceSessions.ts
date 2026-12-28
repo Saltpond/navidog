@@ -65,7 +65,7 @@ function createDefaultCenterNode(): DockNode {
     type: "split",
     id: 1,
     axis: "horizontal",
-    children: [{ type: "tabs", id: 2, panels: [OBJECTS_HOME_TAB_ID], activeIndex: 0 }],
+    children: [{ type: "tabs", id: 2, panels: [], activeIndex: 0 }],
   };
 }
 
@@ -73,7 +73,7 @@ function createDefaultSnapshot(): DatabaseTabSnapshot {
   return {
     center: createDefaultCenterNode(),
     tabsById: {},
-    activeTabId: OBJECTS_HOME_TAB_ID,
+    activeTabId: null,
     activeObjectCategory: "table",
   };
 }
@@ -184,7 +184,7 @@ export function createExtraWorkspaceSession(): WorkspaceSession {
     activeSchema: signal<string | null>(null),
     dockLayout: signal<DockAreaLayout>(createDefaultDockLayout()),
     tabsById: signal<Record<string, WorkspaceTab>>({}),
-    activeTabId: signal<string | null>(OBJECTS_HOME_TAB_ID),
+    activeTabId: signal<string | null>(null),
     activeObjectCategory: signal<ObjectCategoryKind>("table"),
     openConnectionPickerOpen: signal(false),
     openDatabasePickerOpen: signal(false),
@@ -459,7 +459,7 @@ export function closeTabInSession(session: WorkspaceSession, tabId: string): voi
   }));
   if (session.activeTabId() === tabId) {
     const remaining = Object.keys(session.tabsById());
-    session.activeTabId.set(remaining[remaining.length - 1] ?? OBJECTS_HOME_TAB_ID);
+    session.activeTabId.set(remaining[remaining.length - 1] ?? null);
   }
 }
 

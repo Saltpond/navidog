@@ -292,8 +292,12 @@ connection:
   ai_policy_disabled: Disabled for This Connection
   ai_rules: AI Rules
   ai_rules_placeholder: Optional custom rules injected into AI prompts for this connection (e.g., soft-delete filters, naming conventions)…
-  read_only_guard: Read-only protection (block all CLI & MCP writes)
-  production_guard: Production database (block all CLI & MCP writes and DDL)
+  safe_mode: Safe Mode
+  safe_mode_off: Off (Execute writes directly)
+  safe_mode_confirm: Confirm (Preview SQL before writes & DDL)
+  safe_mode_strict: Strict (Require typing connection name before writes)
+  read_only_guard: Read-only protection (block UI, CLI & MCP writes)
+  production_guard: Production database (enforce Safe Mode & block CLI/MCP writes)
   test_connection: Test Connection
   testing: Testing…
   test_success: Connection succeeded (%{version}, %{ms} ms).
@@ -482,7 +486,22 @@ grid:
   unfreeze_all: Unfreeze All
   restore_order: Restore Default Columns
   columns_picker: Columns
+  columns_short: Columns
   show_all_columns: Show All
+  invert_columns: Invert
+  search_columns: Filter columns…
+  mode_data: Data
+  mode_structure: Structure
+  mode_index: Index
+  mode_triggers: Triggers
+  mode_ddl: DDL
+  mode_checks: Checks
+  add_row_short: Row
+  add_column_short: Column
+  add_index_short: Index
+  commit_changes: Commit
+  rows_summary: "%{from}-%{to} of %{total} rows"
+  rows_summary_open: "%{from}-%{to} rows"
   row_details: Row Details
   copy_as: Copy As
   copy_as_tsv: TSV
@@ -625,6 +644,10 @@ designer:
   triggers_count: "%{count} trigger(s)"
   add_trigger: Add Trigger
   table_name_label: Table Name
+  table_name_short: Name
+  primary_short: Primary
+  search_column_placeholder: Search for column…
+  search_index_placeholder: Search for index…
   table_engine_label: Engine
   table_charset_label: Charset
   table_collation_label: Collation
@@ -979,6 +1002,45 @@ redis:
   monitor_warning: "Warning: MONITOR streams every command processed by Redis and can significantly reduce server throughput in production."
   monitor_empty_title: Monitor is idle
   monitor_empty_desc: Click Start Monitor to observe live Redis commands in real time.
+
+safe_mode:
+  option_silent: Silent Mode - Send queries to the server without any warnings
+  option_alert1: Alert Mode 1 - Warn before sending queries to the server
+  option_alert2: Alert Mode 2 - Warn before sending queries to the server except SELECT/EXPLAIN/SHOW queries
+  option_safe1: Safe Mode 1 - Require confirmation before sending queries to the server
+  option_safe2: Safe Mode 2 - Require confirmation before sending queries to the server except SELECT/EXPLAIN/SHOW queries
+  dialog_title: Safe Mode Confirmation
+  confirm_execute: Execute SQL
+  confirm_hint: Review the SQL statements below before applying them to this protected connection.
+  strict_hint: "Strict Safe Mode is enabled. Type the connection name \"%{name}\" to confirm execution."
+  type_connection_name: "Type \"%{name}\" to enable Execute:"
+  read_only_blocked: "Connection \"%{name}\" is in Read-Only mode. Write operations are blocked."
+  badge_read_only: READ-ONLY
+  badge_production: PROD
+  badge_safe: SAFE
+  badge_strict: STRICT
+  risk_dml: DML WRITE
+  risk_read: READ QUERY
+  risk_ddl: DDL
+  risk_destructive: DESTRUCTIVE
+  action_table_edits: "Apply %{count} staged change(s) to %{table}"
+  action_schema_change: "Apply schema changes to %{table}"
+  action_query_run: Run SQL write statement
+  action_query_read: Run SQL query
+
+command_logger:
+  title: SQL Command Logger
+  subtitle: Real-time log of SQL statements sent to database sessions
+  search_placeholder: Search SQL, connection, database, or error…
+  current_connection_only: Current connection
+  errors_only: Errors only
+  clear: Clear
+  empty: No SQL commands recorded yet.
+  status_error: ERROR
+  rows: "%{count} rows"
+  sql_detail: Executed SQL
+  copy_sql: Copy SQL
+  open_in_query: Open in Query
 
 
 

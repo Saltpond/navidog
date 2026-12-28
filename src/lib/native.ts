@@ -23,6 +23,7 @@ import type {
   CellValue,
   CliInstallResult,
   CliStatus,
+  CommandLogEntry,
   CompletionItem,
   ConnectionConfig,
   ConnectionGroup,
@@ -60,6 +61,7 @@ import type {
   RedisStreamPage,
   RedisZSetPage,
   RowChange,
+  SafeMode,
   SavedQueryFile,
   SchemaDiffPlan,
   SchemaInfo,
@@ -161,6 +163,12 @@ export const nativeApi = {
   },
   clearHistory(): void {
     NavidogConfig.clearHistory();
+  },
+  listCommandLogs(limit = 300, connectionId?: string | null): CommandLogEntry[] {
+    return NavidogConfig.listCommandLogs(limit, connectionId ?? null);
+  },
+  clearCommandLogs(): void {
+    NavidogConfig.clearCommandLogs();
   },
   saveSnippet(snippet: SqlSnippet): SqlSnippet {
     return NavidogConfig.saveSnippet(snippet);

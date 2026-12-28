@@ -48,6 +48,7 @@ import {
   sqlHistory,
 } from "../../stores/connections";
 import { settings } from "../../stores/settings";
+import { guardWriteAction, type WriteRiskLevel } from "../../stores/safeMode";
 import { triggerEditorAiAction } from "../../stores/ai";
 import {
   activeTabId,
@@ -381,6 +382,28 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
       : selectedDatabase() || currentConn()?.database || null;
     const runDialect = currentDialect();
     const runSchema = runDialect === "postgres" ? effectiveQuerySchema() : null;
+
+    const activeConn = currentConn();
+    if (activeConn) {
+      const risk = nativeApi.classifySqlRisk(runDialect, text);
+      const allowed = await guardWriteAction({
+        connection: activeConn,
+        actionLabel:
+          risk.level === "read-only"
+            ? t("safe_mode.action_query_read")
+            : t("safe_mode.action_query_run"),
+        sqlStatements: [text],
+        riskLevel: risk.level as WriteRiskLevel,
+        onBlocked: (msg) => {
+          messages.update((prev) => [
+            ...prev,
+            { id: Date.now(), kind: "error", text: msg },
+          ]);
+          bottomTab.set("messages");
+        },
+      });
+      if (!allowed || closed) return;
+    }
 
     const mayMutateSchema = sqlMayMutateSchema(runDialect, text);
     const myToken = ++cancelToken;

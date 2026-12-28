@@ -36,9 +36,11 @@ use navidog_sql::{
 };
 use navidog_sqlite::SqliteDriver;
 mod cli_installer;
+mod command_log;
 mod logging;
 mod redis_bridge;
 use cli_installer::{CliInstallResult, CliStatus};
+use command_log::{CommandLogEntry, record_command_log};
 use nsh_core::prelude::*;
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
@@ -654,6 +656,23 @@ impl NavidogConfig {
         store.clear_history().map_err(|e| e.to_string())
     }
 
+    /// Lists recent in-memory SQL command logs across all database operations.
+    pub fn list_command_logs(
+        limit: u32,
+        connection_id: Option<String>,
+    ) -> Result<Vec<CommandLogEntry>, String> {
+        Ok(command_log::list_command_logs(
+            limit,
+            connection_id.as_deref(),
+        ))
+    }
+
+    /// Clears the in-memory SQL command log buffer.
+    pub fn clear_command_logs() -> Result<(), String> {
+        command_log::clear_command_logs();
+        Ok(())
+    }
+
     /// Saves or updates a reusable SQL snippet.
     pub fn save_snippet(snippet: SqlSnippet) -> Result<SqlSnippet, String> {
         let store = ConfigStore::new(app_data_root());
@@ -1141,7 +1160,7 @@ impl NavidogDb {
         connection_id: String,
         request: TableReadRequest,
     ) -> Result<PageDatasetMeta, String> {
-        let (session_id, session) = get_session_with_id(&connection_id)?;
+        let (session_id, conn_name, dialect, session) = get_active(&connection_id)?;
         let req = request;
         run_bg(async move {
             let total_start = Instant::now();
@@ -1185,6 +1204,18 @@ impl NavidogDb {
                 .read_page_with_meta(&req, cached_meta.as_ref())
                 .await
                 .map_err(|e| {
+                    let err_msg = format!("{e:#}");
+                    record_command_log(
+                        &connection_id,
+                        &conn_name,
+                        req.database.clone(),
+                        dialect,
+                        "table",
+                        format!("SELECT * FROM {}", req.table),
+                        total_start.elapsed().as_millis() as u64,
+                        None,
+                        Some(err_msg.clone()),
+                    );
                     tracing::error!(
                         connection_id = %connection_id,
                         database = ?req.database,
@@ -1194,7 +1225,7 @@ impl NavidogDb {
                         error = %format!("{e:#}"),
                         "read_page failed"
                     );
-                    format!("{e:#}")
+                    err_msg
                 })?;
             let query_ms = query_start.elapsed().as_millis() as u64;
 
@@ -1204,6 +1235,17 @@ impl NavidogDb {
             let dataset_id = insert_dataset(GridDataset::new(page.columns, page.rows));
             let dataset_insert_ms = ds_start.elapsed().as_millis() as u64;
             let total_ms = total_start.elapsed().as_millis() as u64;
+            record_command_log(
+                &connection_id,
+                &conn_name,
+                req.database.clone(),
+                dialect,
+                "table",
+                &page.executed_sql,
+                page.elapsed_ms,
+                Some(row_count as u64),
+                None,
+            );
 
             tracing::info!(
                 connection_id = %connection_id,
@@ -1281,12 +1323,39 @@ impl NavidogDb {
         table: String,
         changes: Vec<RowChange>,
     ) -> Result<Vec<String>, String> {
-        let session = get_session(&connection_id)?;
+        let (_, conn_name, dialect, session) = get_active(&connection_id)?;
         run_bg(async move {
-            session
+            let start = Instant::now();
+            let res = session
                 .apply_changes(database.as_deref(), schema.as_deref(), &table, &changes)
                 .await
-                .map_err(|e| format!("{e:#}"))
+                .map_err(|e| format!("{e:#}"));
+            let elapsed_ms = start.elapsed().as_millis() as u64;
+            match &res {
+                Ok(stmts) => record_command_log(
+                    &connection_id,
+                    &conn_name,
+                    database,
+                    dialect,
+                    "table-edit",
+                    stmts.join(";\n"),
+                    elapsed_ms,
+                    Some(stmts.len() as u64),
+                    None,
+                ),
+                Err(err) => record_command_log(
+                    &connection_id,
+                    &conn_name,
+                    database,
+                    dialect,
+                    "table-edit",
+                    format!("-- apply_changes on {table} ({} changes)", changes.len()),
+                    elapsed_ms,
+                    None,
+                    Some(err.clone()),
+                ),
+            }
+            res
         })
         .await
     }
@@ -1299,7 +1368,7 @@ impl NavidogDb {
         schema: Option<String>,
         table: String,
     ) -> Result<Vec<String>, String> {
-        let session = get_session(&connection_id)?;
+        let (_, conn_name, dialect, session) = get_active(&connection_id)?;
         let ds = get_dataset(dataset_id)
             .ok_or_else(|| format!("dataset {dataset_id} not found"))?;
         let changes = ds
@@ -1307,16 +1376,47 @@ impl NavidogDb {
             .map_err(|_| "dataset lock poisoned".to_owned())?
             .build_row_changes();
         run_bg(async move {
-            let executed = session
+            let start = Instant::now();
+            let res = session
                 .apply_changes(database.as_deref(), schema.as_deref(), &table, &changes)
                 .await
-                .map_err(|e| format!("{e:#}"))?;
-            // Fold committed changes into base_rows immediately so a subsequent refresh
-            // failure can never replay already-committed inserts/updates/deletes.
-            if let Ok(mut guard) = ds.write() {
-                guard.mark_changes_applied();
+                .map_err(|e| format!("{e:#}"));
+            let elapsed_ms = start.elapsed().as_millis() as u64;
+            match res {
+                Ok(executed) => {
+                    record_command_log(
+                        &connection_id,
+                        &conn_name,
+                        database,
+                        dialect,
+                        "table-edit",
+                        executed.join(";\n"),
+                        elapsed_ms,
+                        Some(executed.len() as u64),
+                        None,
+                    );
+                    // Fold committed changes into base_rows immediately so a subsequent refresh
+                    // failure can never replay already-committed inserts/updates/deletes.
+                    if let Ok(mut guard) = ds.write() {
+                        guard.mark_changes_applied();
+                    }
+                    Ok(executed)
+                }
+                Err(err) => {
+                    record_command_log(
+                        &connection_id,
+                        &conn_name,
+                        database,
+                        dialect,
+                        "table-edit",
+                        format!("-- apply_dataset_changes on {table} ({} changes)", changes.len()),
+                        elapsed_ms,
+                        None,
+                        Some(err.clone()),
+                    );
+                    Err(err)
+                }
             }
-            Ok(executed)
         })
         .await
     }
@@ -1425,7 +1525,7 @@ impl NavidogDb {
                             conn_name.clone(),
                             db_for_log.clone(),
                             dialect,
-                            sql_for_log,
+                            sql_for_log.clone(),
                             exec.total_elapsed_ms,
                             Some(total_rows),
                         ),
@@ -1458,6 +1558,18 @@ impl NavidogDb {
                     let dataset_insert_ms = ds_start.elapsed().as_millis() as u64;
                     let total_ms = total_start.elapsed().as_millis() as u64;
 
+                    record_command_log(
+                        &conn_id_for_log,
+                        &conn_name,
+                        db_for_log.clone(),
+                        dialect,
+                        "query",
+                        &sql_for_log,
+                        exec.total_elapsed_ms,
+                        Some(total_rows as u64),
+                        None,
+                    );
+
                     tracing::info!(
                         connection_id = %conn_id_for_log,
                         connection_name = %conn_name,
@@ -1489,6 +1601,17 @@ impl NavidogDb {
                 }
                 Err(err) => {
                     let msg = format!("{err:#}");
+                    record_command_log(
+                        &conn_id_for_log,
+                        &conn_name,
+                        db_for_log.clone(),
+                        dialect,
+                        "query",
+                        &sql_for_log,
+                        driver_ms,
+                        None,
+                        Some(msg.clone()),
+                    );
                     let sanitized_err = logging::sanitize_error(&err);
                     let sql_preview = logging::sql_preview(&sql_for_log);
                     tracing::error!(
@@ -1531,12 +1654,38 @@ impl NavidogDb {
         database: Option<String>,
         sql: String,
     ) -> Result<QueryResultDatasetMeta, String> {
-        let session = get_session(&connection_id)?;
+        let (_, conn_name, dialect, session) = get_active(&connection_id)?;
         run_bg(async move {
+            let start = Instant::now();
             let plan = session
                 .explain_sql(database.as_deref(), &sql)
                 .await
-                .map_err(|e| format!("{e:#}"))?;
+                .map_err(|e| {
+                    let err = format!("{e:#}");
+                    record_command_log(
+                        &connection_id,
+                        &conn_name,
+                        database.clone(),
+                        dialect,
+                        "explain",
+                        format!("EXPLAIN {sql}"),
+                        start.elapsed().as_millis() as u64,
+                        None,
+                        Some(err.clone()),
+                    );
+                    err
+                })?;
+            record_command_log(
+                &connection_id,
+                &conn_name,
+                database,
+                dialect,
+                "explain",
+                &plan.statement,
+                plan.elapsed_ms,
+                Some(plan.rows.len() as u64),
+                None,
+            );
             let row_count = plan.rows.len();
             let columns = plan.columns.clone();
             let dataset_id = if !plan.columns.is_empty() {
@@ -1561,21 +1710,65 @@ impl NavidogDb {
 
     /// Begins an explicit transaction on the connection session.
     pub async fn begin_tx(connection_id: String) -> Result<(), String> {
-        let session = get_session(&connection_id)?;
-        run_bg(async move { session.begin_tx().await.map_err(|e| format!("{e:#}")) }).await
+        let (_, conn_name, dialect, session) = get_active(&connection_id)?;
+        run_bg(async move {
+            let start = Instant::now();
+            let res = session.begin_tx().await.map_err(|e| format!("{e:#}"));
+            record_command_log(
+                &connection_id,
+                &conn_name,
+                None,
+                dialect,
+                "tx",
+                "BEGIN",
+                start.elapsed().as_millis() as u64,
+                None,
+                res.as_ref().err().cloned(),
+            );
+            res
+        })
+        .await
     }
 
     /// Commits the active explicit transaction.
     pub async fn commit_tx(connection_id: String) -> Result<(), String> {
-        let session = get_session(&connection_id)?;
-        run_bg(async move { session.commit_tx().await.map_err(|e| format!("{e:#}")) }).await
+        let (_, conn_name, dialect, session) = get_active(&connection_id)?;
+        run_bg(async move {
+            let start = Instant::now();
+            let res = session.commit_tx().await.map_err(|e| format!("{e:#}"));
+            record_command_log(
+                &connection_id,
+                &conn_name,
+                None,
+                dialect,
+                "tx",
+                "COMMIT",
+                start.elapsed().as_millis() as u64,
+                None,
+                res.as_ref().err().cloned(),
+            );
+            res
+        })
+        .await
     }
 
     /// Rolls back the active explicit transaction.
     pub async fn rollback_tx(connection_id: String) -> Result<(), String> {
-        let session = get_session(&connection_id)?;
+        let (_, conn_name, dialect, session) = get_active(&connection_id)?;
         run_bg(async move {
+            let start = Instant::now();
             let res = session.rollback_tx().await.map_err(|e| format!("{e:#}"));
+            record_command_log(
+                &connection_id,
+                &conn_name,
+                None,
+                dialect,
+                "tx",
+                "ROLLBACK",
+                start.elapsed().as_millis() as u64,
+                None,
+                res.as_ref().err().cloned(),
+            );
             // Rolling back a transaction may revert DDL whose schema was cached mid-transaction.
             invalidate_connection_meta_cache(&connection_id);
             res
@@ -1591,13 +1784,39 @@ impl NavidogDb {
         table: String,
         action: MaintenanceAction,
     ) -> Result<MaintenanceOutput, String> {
-        let session = get_session(&connection_id)?;
+        let (_, conn_name, dialect, session) = get_active(&connection_id)?;
         let act = action;
         run_bg(async move {
+            let start = Instant::now();
             let out = session
                 .maintain_table(database.as_deref(), schema.as_deref(), &table, act)
                 .await
-                .map_err(|e| format!("{e:#}"))?;
+                .map_err(|e| {
+                    let err = format!("{e:#}");
+                    record_command_log(
+                        &connection_id,
+                        &conn_name,
+                        database.clone(),
+                        dialect,
+                        "maintenance",
+                        format!("{act:?} {table}"),
+                        start.elapsed().as_millis() as u64,
+                        None,
+                        Some(err.clone()),
+                    );
+                    err
+                })?;
+            record_command_log(
+                &connection_id,
+                &conn_name,
+                database,
+                dialect,
+                "maintenance",
+                &out.sql,
+                out.elapsed_ms,
+                None,
+                None,
+            );
             Ok(out)
         })
         .await
@@ -1645,13 +1864,26 @@ impl NavidogDb {
         kind: ObjectKind,
         name: String,
     ) -> Result<(), String> {
-        let session = get_session(&connection_id)?;
+        let (_, conn_name, dialect, session) = get_active(&connection_id)?;
         let obj_kind = kind;
         run_bg(async move {
-            session
+            let start = Instant::now();
+            let res = session
                 .drop_object(database.as_deref(), schema.as_deref(), obj_kind, &name)
                 .await
-                .map_err(|e| format!("{e:#}"))?;
+                .map_err(|e| format!("{e:#}"));
+            record_command_log(
+                &connection_id,
+                &conn_name,
+                database,
+                dialect,
+                "ddl",
+                format!("DROP {obj_kind:?} {name}"),
+                start.elapsed().as_millis() as u64,
+                None,
+                res.as_ref().err().cloned(),
+            );
+            res?;
             invalidate_connection_meta_cache(&connection_id);
             Ok(())
         })
@@ -1718,12 +1950,25 @@ impl NavidogDb {
         schema: Option<String>,
         table: String,
     ) -> Result<(), String> {
-        let session = get_session(&connection_id)?;
+        let (_, conn_name, dialect, session) = get_active(&connection_id)?;
         run_bg(async move {
-            session
+            let start = Instant::now();
+            let res = session
                 .truncate_table(database.as_deref(), schema.as_deref(), &table)
                 .await
-                .map_err(|e| format!("{e:#}"))
+                .map_err(|e| format!("{e:#}"));
+            record_command_log(
+                &connection_id,
+                &conn_name,
+                database,
+                dialect,
+                "ddl",
+                format!("TRUNCATE TABLE {table}"),
+                start.elapsed().as_millis() as u64,
+                None,
+                res.as_ref().err().cloned(),
+            );
+            res
         })
         .await
     }
@@ -1735,12 +1980,25 @@ impl NavidogDb {
         schema: Option<String>,
         table: String,
     ) -> Result<(), String> {
-        let session = get_session(&connection_id)?;
+        let (_, conn_name, dialect, session) = get_active(&connection_id)?;
         run_bg(async move {
-            session
+            let start = Instant::now();
+            let res = session
                 .empty_table(database.as_deref(), schema.as_deref(), &table)
                 .await
-                .map_err(|e| format!("{e:#}"))
+                .map_err(|e| format!("{e:#}"));
+            record_command_log(
+                &connection_id,
+                &conn_name,
+                database,
+                dialect,
+                "ddl",
+                format!("DELETE FROM {table}"),
+                start.elapsed().as_millis() as u64,
+                None,
+                res.as_ref().err().cloned(),
+            );
+            res
         })
         .await
     }
@@ -2398,7 +2656,7 @@ impl NavidogSchema {
         before: Option<TableMetadata>,
         after: TableDraft,
     ) -> Result<SchemaDiffPlan, String> {
-        let session = get_session(&connection_id)?;
+        let (_, conn_name, dialect, session) = get_active(&connection_id)?;
         let plan = diff_table_draft(before.as_ref(), &after).map_err(|e| format!("{e:#}"))?;
         let wrap_pg_tx = after.dialect == Dialect::Postgres && plan.statements.len() > 1;
         // Multi-statement PostgreSQL plans execute atomically inside BEGIN/COMMIT.
@@ -2419,10 +2677,22 @@ impl NavidogSchema {
             } else {
                 plan.statements.join("\n")
             };
+            let start = Instant::now();
             let res = session
                 .execute_sql(database.as_deref(), &script)
                 .await
                 .map_err(|e| format!("{e:#}"));
+            record_command_log(
+                &connection_id,
+                &conn_name,
+                database,
+                dialect,
+                "schema",
+                &script,
+                start.elapsed().as_millis() as u64,
+                None,
+                res.as_ref().err().cloned(),
+            );
             invalidate_connection_meta_cache(&connection_id);
             res?;
             Ok(plan)

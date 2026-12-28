@@ -12,6 +12,7 @@ import {
   Icon,
   LoadingIndicator,
   Popover,
+  SearchInput,
   type CopyFormat,
   type DatasetMutationSummary,
 } from "../../components";
@@ -22,7 +23,9 @@ import {
   type SortSpec,
 } from "../../lib/native";
 import { registerGlobalActionHandlers } from "../../lib/shortcuts";
+import { clearTabStagedChanges, setTabStagedChanges } from "../../stores/activeChanges";
 import { activeConnectionId, connectedStatus, connections } from "../../stores/connections";
+import { guardWriteAction } from "../../stores/safeMode";
 import { settings } from "../../stores/settings";
 import {
   activeTabId,
@@ -54,9 +57,22 @@ import {
   saveTableFilter,
   serializeFilterRows,
 } from "./filterStore";
-import { TableBottomBar } from "./TableBottomBar";
+import {
+  TableDesigner,
+  type DesignerSection,
+  type EmbeddedDesignerHandle,
+} from "../designer/TableDesigner";
+import {
+  TableBottomBar,
+  type IndexSubMode,
+  type StructureSubMode,
+  type TableViewMode,
+} from "./TableBottomBar";
 import { TableDialogs } from "./TableDialogs";
 import { TableFilterBar, type ActiveFilterPopup, type FocusHandle } from "./TableFilterBar";
+
+/** In-memory hidden-columns preferences keyed by table filter key so reopening keeps column state. */
+const hiddenColumnsCache = new Map<string, Set<string>>();
 
 function bytesToHexDump(bytes: Uint8Array | number[]): string {
   const lines: string[] = [];
@@ -208,6 +224,7 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
     closed = true;
     loadSeq++;
     flushTableFiltersPersist();
+    clearTabStagedChanges(props.tab.id);
     filterInputRefs.clear();
     disposeActiveDataset();
   });
@@ -266,7 +283,14 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
 
   // Selection & dialogs
   const selectedRows = signal<number[]>([]);
-  const hiddenColumns = signal<Set<string>>(new Set());
+  const viewMode = signal<TableViewMode>("data");
+  const structureSubMode = signal<StructureSubMode>("columns");
+  const indexSubMode = signal<IndexSubMode>("indexes");
+  let designerHandle: EmbeddedDesignerHandle | null = null;
+  const hiddenColumns = signal<Set<string>>(
+    new Set(hiddenColumnsCache.get(initialFilterKey) ?? []),
+  );
+  const columnSearch = signal("");
   const previewOpen = signal(false);
   const previewSqlLines = signal<string[]>([]);
   const sqlPreviewOpen = signal(false);
@@ -279,7 +303,49 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
 
   const hasPrimaryKey = () => pageData()?.columns.some((c) => c.primaryKey) ?? false;
   const isView = () => props.tab.objectKind === "view";
-  const canEdit = () => !isView() && (hasPrimaryKey() || (pageData()?.columns.length ?? 0) > 0);
+  const isReadOnlyConn = () => Boolean(conn()?.readOnly);
+  const canEdit = () =>
+    !isView() && !isReadOnlyConn() && (hasPrimaryKey() || (pageData()?.columns.length ?? 0) > 0);
+
+  const embeddedDesignerSection = (): DesignerSection => {
+    if (viewMode() === "index") {
+      return indexSubMode() === "checks" ? "checks" : "indexes";
+    }
+    if (structureSubMode() === "triggers") return "triggers";
+    if (structureSubMode() === "ddl") return "sql";
+    return "columns";
+  };
+
+  effect(() => {
+    if (viewMode() !== "data" && !isView()) return;
+    const c = conn();
+    const dsId = pageData()?.datasetId;
+    const count = pendingChangeCount();
+    const isApplying = applying();
+    if (!c) return;
+    setTabStagedChanges({
+      tabId: props.tab.id,
+      connectionId: c.id,
+      database: props.tab.database ?? c.database ?? null,
+      count,
+      applying: isApplying,
+      getPreviewSql: () => {
+        if (dsId == null) return [];
+        try {
+          return nativeApi.previewDatasetChanges(
+            dsId,
+            c.dialect,
+            props.tab.schema ?? null,
+            tableName(),
+          );
+        } catch {
+          return [];
+        }
+      },
+      discard: discardChanges,
+      commit: () => applyStagedChanges(),
+    });
+  });
 
   const isConnected = () => {
     const c = conn();
@@ -480,6 +546,28 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
       );
       return;
     }
+    let previewStmts: string[] = [];
+    try {
+      previewStmts = nativeApi.previewDatasetChanges(
+        dsId,
+        c.dialect,
+        props.tab.schema ?? null,
+        tableName(),
+      );
+    } catch {
+      previewStmts = [];
+    }
+    const allowed = await guardWriteAction({
+      connection: c,
+      actionLabel: t("safe_mode.action_table_edits", {
+        table: tableName(),
+        count: pendingChangeCount(),
+      }),
+      sqlStatements: previewStmts,
+      riskLevel: "dml-write",
+      onBlocked: (msg) => errorMsg.set(msg),
+    });
+    if (!allowed || closed) return;
     applying.set(true);
     errorMsg.set(null);
     try {
@@ -840,10 +928,25 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
   };
 
   const allColumns = () => pageData()?.columns ?? [];
+  const filteredPickerColumns = () => {
+    const q = columnSearch().trim().toLowerCase();
+    if (!q) return allColumns();
+    return allColumns().filter(
+      (c) => c.name.toLowerCase().includes(q) || c.dataType.toLowerCase().includes(q),
+    );
+  };
   const visibleColumnCount = () => {
     const cols = allColumns();
     const hidden = hiddenColumns();
     return cols.filter((c) => !hidden.has(c.name)).length;
+  };
+  const setHiddenColumnsAndPersist = (next: Set<string>) => {
+    hiddenColumns.set(next);
+    if (next.size === 0) {
+      hiddenColumnsCache.delete(tableFilterKey());
+    } else {
+      hiddenColumnsCache.set(tableFilterKey(), new Set(next));
+    }
   };
   const toggleColumnVisibility = (colName: string, show: boolean) => {
     const next = new Set(hiddenColumns());
@@ -854,129 +957,38 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
       if (visibleColumnCount() <= 1) return;
       next.add(colName);
     }
-    hiddenColumns.set(next);
+    setHiddenColumnsAndPersist(next);
+  };
+  const invertColumnVisibility = () => {
+    const cols = allColumns();
+    if (cols.length <= 1) return;
+    const cur = hiddenColumns();
+    const next = new Set<string>();
+    for (const col of cols) {
+      if (!cur.has(col.name)) next.add(col.name);
+    }
+    if (next.size >= cols.length) {
+      next.delete(cols[0].name);
+    }
+    setHiddenColumnsAndPersist(next);
   };
 
   return (
     <View class="min-w-0 flex-1 bg-background" testID="table-viewer">
-      {/* Compact top bar: table identity, columns picker, filter toggle, design table, loading state */}
-      <View class="flex-row items-center justify-between gap-2 border-b border-hairline bg-surface-subtle px-3 py-1.5">
-        <View class="flex-row items-center gap-1.5">
-          <Icon name={isView() ? "eye" : "table"} size={14} tone="primary" />
-          <Text class="text-xs font-semibold text-foreground">{tableName()}</Text>
-          <If when={props.tab.schema}>
-            {(s) => <Badge label={s()} tone="neutral" />}
-          </If>
-          <If when={applying()}>
-            <LoadingIndicator label={t("app.saving")} class="ml-1" />
-          </If>
-        </View>
-
-        <View class="flex-row items-center gap-1.5">
-          <If when={allColumns().length > 0}>
-            <Popover
-              align="end"
-              class="w-60 p-2"
-              trigger={
-                <Button
-                  size="xs"
-                  variant={hiddenColumns().size > 0 ? "secondary" : "ghost"}
-                  icon="columns"
-                  label={
-                    hiddenColumns().size > 0
-                      ? `${t("grid.columns_picker")} (${visibleColumnCount()}/${allColumns().length})`
-                      : t("grid.columns_picker")
-                  }
-                  onPress={() => {}}
-                />
-              }
-            >
-              <View class="gap-1.5">
-                <View class="flex-row items-center justify-between border-b border-hairline pb-1.5">
-                  <Text class="text-xs font-semibold text-foreground">
-                    {t("grid.columns_picker")}
-                  </Text>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    label={t("grid.show_all_columns")}
-                    disabled={hiddenColumns().size === 0}
-                    onPress={() => hiddenColumns.set(new Set())}
-                  />
-                </View>
-                <Scroll class="max-h-64">
-                  <View class="gap-1 py-0.5">
-                    <Each of={allColumns()} key={(c) => c.name}>
-                      {(col) => {
-                        const visible = () => !hiddenColumns().has(col().name);
-                        return (
-                          <View
-                            class="flex-row items-center justify-between gap-2 rounded px-1 py-0.5 hover:bg-accent/50"
-                            tooltip={
-                              <AppTooltip
-                                text={
-                                  col().dataType
-                                    ? `${col().name} — ${col().dataType}`
-                                    : col().name
-                                }
-                                mono
-                              />
-                            }
-                          >
-                            <Checkbox
-                              checked={visible()}
-                              disabled={visible() && visibleColumnCount() <= 1}
-                              label={col().name}
-                              onChange={(checked) => toggleColumnVisibility(col().name, checked)}
-                              class="min-w-0 flex-1"
-                            />
-                            <Text class="max-w-28 shrink-0 truncate font-mono text-[10px] text-muted-foreground">
-                              {col().dataType}
-                            </Text>
-                          </View>
-                        );
-                      }}
-                    </Each>
-                  </View>
-                </Scroll>
-              </View>
-            </Popover>
-          </If>
-          <Button
-            testID="table-filter-toggle-btn"
-            size="xs"
-            variant={filterOpen() || appliedFilters().length > 0 ? "secondary" : "ghost"}
-            icon="filter"
-            label={
-              appliedFilters().length > 0
-                ? `${t("grid.filter")} (${appliedFilters().length})`
-                : t("grid.filter")
-            }
-            onPress={toggleFilterBar}
+      <If when={viewMode() !== "data" && !isView()}>
+        <View class="min-h-0 flex-1">
+          <TableDesigner
+            tab={props.tab}
+            embedded
+            section={embeddedDesignerSection()}
+            onRegisterHandle={(h) => {
+              designerHandle = h;
+            }}
+            onStructureSaved={() => void loadPage()}
           />
-          <If when={!isView()}>
-            <Button
-              size="xs"
-              variant="outline"
-              icon="wrench"
-              label={t("navigator.action_design_table")}
-              onPress={() =>
-                openWorkspaceTab({
-                  id: `designer:${props.tab.connectionId}:${props.tab.database ?? ""}:${props.tab.schema ?? ""}:${tableName()}`,
-                  kind: "table-designer",
-                  title: t("designer.table_title_edit", { name: tableName() }),
-                  connectionId: props.tab.connectionId,
-                  database: props.tab.database,
-                  schema: props.tab.schema,
-                  objectName: tableName(),
-                  objectKind: "table",
-                })
-              }
-            />
-          </If>
         </View>
-      </View>
-
+      </If>
+      <If when={viewMode() === "data" || isView()}>
       <TableFilterBar
         open={filterOpen()}
         rows={filterRows()}
@@ -1038,7 +1050,7 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
           sorts.set(next);
         }}
         hiddenColumns={hiddenColumns()}
-        onHiddenColumnsChange={(next) => hiddenColumns.set(next)}
+        onHiddenColumnsChange={(next) => setHiddenColumnsAndPersist(next)}
         editable={canEdit() && !loading()}
         loading={false}
         onDatasetMutated={applyMutationStats}
@@ -1050,26 +1062,122 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
         onDuplicateRow={canEdit() ? duplicateRowAt : undefined}
         onDeleteRows={canEdit() ? deleteRowsByIndex : undefined}
       />
+      </If>
 
       <TableBottomBar
         isView={isView()}
-        selectedRowCount={selectedRows().length}
-        pendingChangeCount={pendingChangeCount()}
+        viewMode={viewMode()}
+        onViewModeChange={(mode) => {
+          viewMode.set(mode);
+          if (mode === "structure") structureSubMode.set("columns");
+          if (mode === "index") indexSubMode.set("indexes");
+        }}
+        structureSubMode={structureSubMode()}
+        onStructureSubModeChange={(sub) => structureSubMode.set(sub)}
+        indexSubMode={indexSubMode()}
+        onIndexSubModeChange={(sub) => indexSubMode.set(sub)}
+        readOnly={isReadOnlyConn()}
         loading={loading()}
         applying={applying()}
-        liveSqlPreview={liveSqlPreview()}
+        filterOpen={filterOpen()}
+        appliedFilterCount={appliedFilters().length}
+        onToggleFilter={toggleFilterBar}
+        columnsPickerSlot={
+          allColumns().length > 0 ? (
+            <Popover
+              align="end"
+              class="w-72 p-2"
+              trigger={
+                <Button
+                  testID="table-columns-picker-btn"
+                  size="xs"
+                  variant={hiddenColumns().size > 0 ? "primary" : "secondary"}
+                  icon="columns"
+                  label={
+                    hiddenColumns().size > 0
+                      ? `${t("grid.columns_short")} (${visibleColumnCount()}/${allColumns().length})`
+                      : t("grid.columns_short")
+                  }
+                  onPress={() => {}}
+                />
+              }
+            >
+              <View class="gap-1.5">
+                <View class="flex-row items-center justify-between border-b border-hairline pb-1.5">
+                  <Text class="text-xs font-semibold text-foreground">
+                    {t("grid.columns_picker")} ({visibleColumnCount()}/{allColumns().length})
+                  </Text>
+                  <View class="flex-row items-center gap-0.5">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      label={t("grid.invert_columns")}
+                      disabled={allColumns().length <= 1}
+                      onPress={invertColumnVisibility}
+                    />
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      label={t("grid.show_all_columns")}
+                      disabled={hiddenColumns().size === 0}
+                      onPress={() => setHiddenColumnsAndPersist(new Set())}
+                    />
+                  </View>
+                </View>
+                <SearchInput
+                  value={columnSearch()}
+                  onChange={(v: string) => columnSearch.set(v)}
+                  placeholder={t("grid.search_columns")}
+                  class="w-full"
+                />
+                <Scroll class="max-h-64">
+                  <View class="gap-1 py-0.5">
+                    <Each of={filteredPickerColumns()} key={(c) => c.name}>
+                      {(col) => {
+                        const visible = () => !hiddenColumns().has(col().name);
+                        return (
+                          <View
+                            class="flex-row items-center justify-between gap-2 rounded px-1 py-0.5 hover:bg-accent/50"
+                            tooltip={
+                              <AppTooltip
+                                text={
+                                  col().dataType
+                                    ? `${col().name} — ${col().dataType}`
+                                    : col().name
+                                }
+                                mono
+                              />
+                            }
+                          >
+                            <Checkbox
+                              checked={visible()}
+                              disabled={visible() && visibleColumnCount() <= 1}
+                              label={col().name}
+                              onChange={(checked) => toggleColumnVisibility(col().name, checked)}
+                              class="min-w-0 flex-1"
+                            />
+                            <Text class="max-w-28 shrink-0 truncate font-mono text-[10px] text-muted-foreground">
+                              {col().dataType}
+                            </Text>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </Scroll>
+              </View>
+            </Popover>
+          ) : undefined
+        }
         page={page()}
         pageSize={pageSize()}
         fromRow={fromRow()}
         toRow={toRow()}
         totalRows={totalRows()}
         hasNextPage={hasNextPage()}
-        elapsedMs={pageData()?.elapsedMs ?? null}
         onAddRow={addNewRow}
-        onDeleteSelected={deleteSelectedRows}
-        onApplyChanges={() => void applyStagedChanges()}
-        onDiscardChanges={discardChanges}
-        onPreviewSql={openSqlPreview}
+        onAddColumn={() => designerHandle?.addColumn()}
+        onAddIndex={() => designerHandle?.addIndex()}
         onRefresh={() => void loadPage()}
         onPrevPage={() => page.update((p) => Math.max(1, p - 1))}
         onNextPage={() => page.update((p) => p + 1)}

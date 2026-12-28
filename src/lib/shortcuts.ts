@@ -6,6 +6,7 @@ import {
   activeTabId,
   requestCloseWorkspaceTab,
   commandPaletteOpen,
+  commandLoggerOpen,
   cycleWorkspaceTab,
   openConnectionManager,
   openMainWindow,
@@ -38,6 +39,7 @@ export const SHORTCUTS = {
   toggleSidebar: "mod+1",
   toggleInspector: "mod+2",
   toggleAi: "mod+shift+a",
+  commandLogger: "mod+shift+l",
   settings: "mod+,",
   runQuery: "mod+r",
   runQueryAlt: "mod+enter",
@@ -118,6 +120,7 @@ export function bindGlobalShortcuts(): () => void {
       [SHORTCUTS.toggleSidebar]: () => toggleSidebarInSession(getFocusedWorkspaceSession()),
       [SHORTCUTS.toggleInspector]: () => toggleInspectorInSession(getFocusedWorkspaceSession()),
       [SHORTCUTS.toggleAi]: () => toggleAiPanel(),
+      [SHORTCUTS.commandLogger]: () => commandLoggerOpen.update((v) => !v),
       [SHORTCUTS.settings]: () => openSettings("general"),
       [SHORTCUTS.closeTab]: () => {
         const session = getFocusedWorkspaceSession();
@@ -232,6 +235,11 @@ export function bindDesktopMenu(): void {
             label: t("command.cmd_toggle_ai"),
             shortcut: SHORTCUTS.toggleAi,
             onSelect: () => toggleAiPanel(),
+          },
+          {
+            label: t("command_logger.title"),
+            shortcut: SHORTCUTS.commandLogger,
+            onSelect: () => commandLoggerOpen.update((v) => !v),
           },
           {
             label: t("menu.reset_dock_layout"),

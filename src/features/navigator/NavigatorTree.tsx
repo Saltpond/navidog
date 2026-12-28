@@ -191,9 +191,9 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
     if (meta.schema) session.activeSchema.set(meta.schema);
 
     if (meta.type === "schema") {
-      openObjectListTab(meta.connectionId, meta.database, meta.schema, "table");
+      return;
     } else if (meta.type === "category" && meta.kind) {
-      openObjectListTab(meta.connectionId, meta.database, meta.schema, meta.kind);
+      return;
     } else if (meta.type === "object" && meta.kind) {
       const list =
         objectsByScope()[scopeKey(meta.connectionId, meta.database, meta.schema, meta.kind)] ?? [];

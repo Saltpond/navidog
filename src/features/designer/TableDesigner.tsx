@@ -1,4 +1,4 @@
-import { effect, signal, Text, View } from "nsh";
+import { cleanup, effect, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import {
   Badge,
@@ -7,6 +7,7 @@ import {
   Icon,
   IconButton,
   RefreshButton,
+  SearchInput,
   Tabs,
   TextInput,
 } from "../../components";
@@ -19,7 +20,9 @@ import {
   type TableMetadata,
 } from "../../lib/native";
 import { registerGlobalActionHandlers } from "../../lib/shortcuts";
+import { clearTabStagedChanges, setTabStagedChanges } from "../../stores/activeChanges";
 import { connections, refreshAllObjects } from "../../stores/connections";
+import { guardWriteAction } from "../../stores/safeMode";
 import { activeTabId, updateWorkspaceTab, type WorkspaceTab } from "../../stores/workspace";
 import { ColumnsGrid } from "./ColumnsGrid";
 import { createEmptyDraft, defaultColumnType, metadataToDraft, tagNewColumn } from "./columnTypes";
@@ -27,13 +30,37 @@ import { DesignerSubTabs } from "./DesignerSubTabs";
 import { ForeignKeysTab } from "./ForeignKeysTab";
 import { IndexesTab } from "./IndexesTab";
 
-type DesignerSection = "columns" | "indexes" | "fks" | "checks" | "triggers" | "options" | "sql";
+export type DesignerSection =
+  | "columns"
+  | "indexes"
+  | "fks"
+  | "checks"
+  | "triggers"
+  | "options"
+  | "sql";
+
+export interface EmbeddedDesignerHandle {
+  addColumn: () => void;
+  addIndex: () => void;
+}
 
 /**
  * Navicat-style Table Designer with tabs for Columns, Indexes, Foreign Keys, Checks,
  * Triggers, Options, and live dialect DDL Preview.
  */
-export function TableDesigner(props: { tab: WorkspaceTab }) {
+export interface TableDesignerProps {
+  tab: WorkspaceTab;
+  /** When rendered inline inside TableViewer's Structure mode, keep the parent tab title intact. */
+  embedded?: boolean;
+  /** Controlled section when embedded inside TableViewer (Structure / Index / Triggers / DDL / Checks). */
+  section?: DesignerSection;
+  /** Registers imperative actions (`+ Column`, `+ Index`) for the TablePlus bottom bar. */
+  onRegisterHandle?: (handle: EmbeddedDesignerHandle | null) => void;
+  /** Called after schema changes are applied successfully. */
+  onStructureSaved?: () => void;
+}
+
+export function TableDesigner(props: TableDesignerProps) {
   const conn = () => connections().find((c) => c.id === props.tab.connectionId);
   const dialect = (): Dialect => conn()?.dialect ?? "sqlite";
 
@@ -42,6 +69,10 @@ export function TableDesigner(props: { tab: WorkspaceTab }) {
     createEmptyDraft(dialect(), props.tab.database ?? conn()?.database, props.tab.schema),
   );
   const activeSection = signal<DesignerSection>("columns");
+  const currentSection = (): DesignerSection => props.section ?? activeSection();
+  const searchText = signal("");
+  const focusLastColumnNonce = signal(0);
+  const focusLastIndexNonce = signal(0);
   const loading = signal(false);
   const saving = signal(false);
   const errorMsg = signal<string | null>(null);
@@ -98,12 +129,46 @@ export function TableDesigner(props: { tab: WorkspaceTab }) {
   const hasChanges = () => diffPlan().statements.length > 0;
 
   effect(() => {
-    updateWorkspaceTab(props.tab.id, { dirty: hasChanges() });
+    if (!props.embedded) {
+      updateWorkspaceTab(props.tab.id, { dirty: hasChanges() });
+    }
+  });
+
+  effect(() => {
+    const plan = diffPlan();
+    const c = conn();
+    if (!c) return;
+    setTabStagedChanges({
+      tabId: props.tab.id,
+      connectionId: c.id,
+      database: props.tab.database ?? c.database ?? null,
+      count: plan.statements.length,
+      applying: saving(),
+      getPreviewSql: () => diffPlan().statements,
+      discard: discardChanges,
+      commit: () => applyDraft(),
+    });
+  });
+
+  cleanup(() => {
+    props.onRegisterHandle?.(null);
+    if (!props.embedded) {
+      clearTabStagedChanges(props.tab.id);
+    }
   });
 
   const applyDraft = async () => {
     const c = conn();
     if (!c || !hasChanges()) return;
+    const plan = diffPlan();
+    const allowed = await guardWriteAction({
+      connection: c,
+      actionLabel: t("safe_mode.action_schema_change", { table: draft().name }),
+      sqlStatements: plan.statements,
+      riskLevel: "ddl",
+      onBlocked: (msg) => errorMsg.set(msg),
+    });
+    if (!allowed) return;
     saving.set(true);
     errorMsg.set(null);
     successMsg.set(null);
@@ -118,17 +183,22 @@ export function TableDesigner(props: { tab: WorkspaceTab }) {
         t("designer.applied_statements", { count: String(applied.statements.length) }),
       );
       const nextName = draft().name;
-      updateWorkspaceTab(props.tab.id, {
-        objectName: nextName,
-        title: t("designer.table_title_edit", { name: nextName }),
-        dirty: false,
-      });
+      if (props.embedded) {
+        updateWorkspaceTab(props.tab.id, { objectName: nextName, title: nextName });
+      } else {
+        updateWorkspaceTab(props.tab.id, {
+          objectName: nextName,
+          title: t("designer.table_title_edit", { name: nextName }),
+          dirty: false,
+        });
+      }
       await loadExisting(nextName);
       await refreshAllObjects(
         c.id,
         props.tab.database ?? c.database ?? null,
         props.tab.schema ?? null,
       );
+      props.onStructureSaved?.();
     } catch (err) {
       errorMsg.set(err instanceof Error ? err.message : String(err));
     } finally {
@@ -272,8 +342,108 @@ export function TableDesigner(props: { tab: WorkspaceTab }) {
     });
   };
 
+  const addIndex = () => {
+    searchText.set("");
+    draft.update((d) => {
+      const firstCol = d.columns.find((col) => col.name.trim())?.name ?? "id";
+      const nextIdx = d.indexes.length + 1;
+      return {
+        ...d,
+        indexes: [
+          ...d.indexes,
+          {
+            name: `idx_${d.name || "table"}_${nextIdx}`,
+            columns: [firstCol],
+            unique: false,
+            primary: false,
+            method: d.dialect === "postgres" ? "btree" : null,
+            predicate: null,
+            constraintName: null,
+            includeColumns: [],
+          },
+        ],
+      };
+    });
+    focusLastIndexNonce.update((v) => v + 1);
+  };
+
+  props.onRegisterHandle?.({
+    addColumn: () => {
+      searchText.set("");
+      addColumn();
+      focusLastColumnNonce.update((v) => v + 1);
+    },
+    addIndex,
+  });
+
+  const primaryKeyColumns = () => draft().columns.filter((c) => c.primaryKey).map((c) => c.name);
+
+  const filteredDraftForView = (): TableDraft => {
+    const d = draft();
+    const q = searchText().trim().toLowerCase();
+    if (!props.embedded || !q) return d;
+    const sec = currentSection();
+    if (sec === "columns") {
+      return {
+        ...d,
+        columns: d.columns.filter(
+          (c) =>
+            c.name.toLowerCase().includes(q) ||
+            c.dataType.toLowerCase().includes(q),
+        ),
+      };
+    }
+    if (sec === "indexes") {
+      return {
+        ...d,
+        indexes: d.indexes.filter(
+          (ix) =>
+            ix.name.toLowerCase().includes(q) ||
+            ix.columns.some((col) => col.toLowerCase().includes(q)),
+        ),
+      };
+    }
+    return d;
+  };
+
   return (
     <View class="flex-1 bg-background" testID="table-designer">
+      <If when={props.embedded}>
+        <View class="flex-row items-center justify-between gap-3 border-b border-hairline bg-surface-subtle/60 px-3 py-1.5">
+          <View class="min-w-0 flex-1 flex-row items-center gap-2">
+            <Text class="text-xs text-muted-foreground">{t("designer.table_name_short")}</Text>
+            <TextInput
+              value={draft().name}
+              onChange={(v) => draft.update((d) => ({ ...d, name: v }))}
+              accessibilityLabel={t("designer.table_name_label")}
+              monospace
+              size="xs"
+              class="w-56"
+            />
+            <If when={currentSection() === "columns" && primaryKeyColumns().length > 0}>
+              <Text class="ml-1 text-xs text-muted-foreground">{t("designer.primary_short")}</Text>
+              <View class="flex-row items-center gap-1">
+                <Each of={primaryKeyColumns()} key={(pk) => pk}>
+                  {(pk) => <Badge label={pk()} tone="pk" />}
+                </Each>
+              </View>
+            </If>
+          </View>
+          <If when={currentSection() === "columns" || currentSection() === "indexes"}>
+            <SearchInput
+              value={searchText()}
+              onChange={(v: string) => searchText.set(v)}
+              placeholder={
+                currentSection() === "indexes"
+                  ? t("designer.search_index_placeholder")
+                  : t("designer.search_column_placeholder")
+              }
+              class="w-52"
+            />
+          </If>
+        </View>
+      </If>
+      <If when={!props.embedded}>
       <View class="flex-row items-center justify-between gap-2 border-b border-border bg-surface-subtle px-3 py-2">
         <View class="flex-row items-center gap-2">
           <Icon name="wrench" size={14} tone="primary" />
@@ -330,6 +500,7 @@ export function TableDesigner(props: { tab: WorkspaceTab }) {
           />
         </View>
       </View>
+      </If>
 
       <If when={diffPlan().requiresRebuild}>
         <View class="flex-row items-center gap-1.5 border-b border-warning/30 bg-warning/10 px-3 py-1.5">
@@ -354,6 +525,7 @@ export function TableDesigner(props: { tab: WorkspaceTab }) {
         )}
       </If>
 
+      <If when={!props.embedded}>
       <View class="border-b border-border bg-surface-subtle/60 px-3">
         <Tabs
           variant="underline"
@@ -374,11 +546,13 @@ export function TableDesigner(props: { tab: WorkspaceTab }) {
           onChange={(id) => activeSection.set(id as DesignerSection)}
         />
       </View>
+      </If>
 
-      <If when={activeSection() === "columns"}>
+      <If when={currentSection() === "columns"}>
         <ColumnsGrid
           dialect={dialect()}
-          draft={draft()}
+          draft={filteredDraftForView()}
+          focusLastNonce={focusLastColumnNonce()}
           onUpdateColumn={updateColumn}
           onAddColumn={addColumn}
           onMoveColumn={moveColumn}
@@ -387,15 +561,16 @@ export function TableDesigner(props: { tab: WorkspaceTab }) {
         />
       </If>
 
-      <If when={activeSection() === "indexes"}>
+      <If when={currentSection() === "indexes"}>
         <IndexesTab
           dialect={dialect()}
-          draft={draft()}
+          draft={filteredDraftForView()}
+          focusLastNonce={focusLastIndexNonce()}
           onPatchDraft={(patch) => draft.update((d) => ({ ...d, ...patch }))}
         />
       </If>
 
-      <If when={activeSection() === "fks"}>
+      <If when={currentSection() === "fks"}>
         <ForeignKeysTab
           connectionId={props.tab.connectionId}
           database={props.tab.database ?? conn()?.database ?? null}
@@ -406,7 +581,7 @@ export function TableDesigner(props: { tab: WorkspaceTab }) {
       </If>
 
       <DesignerSubTabs
-        activeSection={activeSection()}
+        activeSection={currentSection()}
         dialect={dialect()}
         draft={draft()}
         diffPlan={diffPlan()}

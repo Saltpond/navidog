@@ -6,6 +6,7 @@ import type {
   ConnectionConfig,
   ConnectionGroup,
   RedisConnectionMode,
+  SafeMode,
   SshAuthMethod,
   SslMode,
 } from "../../lib/native";
@@ -504,6 +505,25 @@ export function ConnectionFormTabs(props: ConnectionFormTabsProps) {
             multiline
           />
           <View class="gap-2 border-t border-hairline pt-3">
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-foreground">
+                {t("connection.safe_mode")}
+              </Text>
+              <Select
+                accessibilityLabel={t("connection.safe_mode")}
+                value={props.draft.safeMode ?? "silent"}
+                onChange={(v: string | null) =>
+                  props.patch({ safeMode: (v ?? "silent") as SafeMode })
+                }
+                options={[
+                  { value: "silent", label: t("safe_mode.option_silent") },
+                  { value: "alert1", label: t("safe_mode.option_alert1") },
+                  { value: "alert2", label: t("safe_mode.option_alert2") },
+                  { value: "safe1", label: t("safe_mode.option_safe1") },
+                  { value: "safe2", label: t("safe_mode.option_safe2") },
+                ]}
+              />
+            </View>
             <Switch
               checked={Boolean(props.draft.readOnly)}
               onChange={(readOnly: boolean) => props.patch({ readOnly })}

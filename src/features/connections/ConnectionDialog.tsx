@@ -149,6 +149,7 @@ export function ConnectionDialog() {
         aiRules: prev.aiRules,
         readOnly: prev.readOnly,
         isProduction: prev.isProduction,
+        safeMode: prev.safeMode,
       });
       if (parsed.password) dbPassword.set(parsed.password);
       formError.set(null);

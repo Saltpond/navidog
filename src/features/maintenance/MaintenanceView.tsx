@@ -15,6 +15,7 @@ import {
   type MaintenanceOutput,
 } from "../../lib/native";
 import { connections, refreshDatabases } from "../../stores/connections";
+import { guardWriteAction } from "../../stores/safeMode";
 import type { WorkspaceTab } from "../../stores/workspace";
 
 interface ActionDef {
@@ -62,6 +63,14 @@ export function MaintenanceView(props: { tab: WorkspaceTab }) {
   const runAction = async (action: MaintenanceAction) => {
     const c = conn();
     if (!c) return;
+    const allowed = await guardWriteAction({
+      connection: c,
+      actionLabel: `${action.toUpperCase()} ${tableName()}`,
+      sqlStatements: [`${action.toUpperCase()} ${tableName()}`],
+      riskLevel: "ddl",
+      onBlocked: (msg) => errorMsg.set(msg),
+    });
+    if (!allowed) return;
     runningAction.set(action);
     errorMsg.set(null);
     try {

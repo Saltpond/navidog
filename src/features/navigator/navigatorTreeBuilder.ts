@@ -37,12 +37,9 @@ export function buildActiveDatabaseItemsTree(
   const buildCategories = (schemaName: string | null): TreeItem[] => {
     const cats = OBJECT_CATEGORIES.filter((cat) => {
       if (conn.dialect === "sqlite") {
-        return cat.kind === "table" || cat.kind === "view" || cat.kind === "trigger";
+        return cat.kind === "table" || cat.kind === "view";
       }
-      if (conn.dialect === "postgres") {
-        return cat.kind !== "event";
-      }
-      return true;
+      return cat.kind === "table" || cat.kind === "view" || cat.kind === "function";
     });
 
     const result: TreeItem[] = [];

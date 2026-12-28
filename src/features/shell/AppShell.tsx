@@ -57,6 +57,8 @@ import {
   OpenConnectionPickerModal,
   OpenDatabasePickerModal,
 } from "../connections/WorkspacePickers";
+import { SafeModeDialog } from "../connections/SafeModeDialog";
+import { CommandLoggerDialog } from "./CommandLoggerDialog";
 import { ObjectDdlDesigner } from "../designer/ObjectDdlDesigner";
 import { TableDesigner } from "../designer/TableDesigner";
 import { InspectorPanel } from "../inspector/InspectorPanel";
@@ -698,6 +700,8 @@ export function AppShell(props: AppShellSlots) {
         <>
           <UnsavedTabCloseDialog />
           <CommandPalettes />
+          <CommandLoggerDialog />
+          <SafeModeDialog />
           <DetachedTabWindows tabIcon={tabIcon} renderTabBody={renderTabBody} />
           <CreateDbSchemaDialog />
         </>

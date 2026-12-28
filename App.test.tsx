@@ -254,14 +254,17 @@ test("opens Open Connection picker from toolbar and isolates multi-window worksp
   }
 });
 
-test("renders Navicat-aligned shell with pinned Objects tab and opens native Settings window", async () => {
+test("renders TablePlus-aligned shell without pinned Objects tab and opens native Settings window", async () => {
   const app = await openMainWorkspace();
   await app.waitFor("Welcome to Navidog");
-  await app.waitFor("Objects");
   assert(app.windowIds().includes("main"), `expected main window, got ${app.windowIds().join(",")}`);
+  assert(app.layout("id:titlebar-staged-cluster") !== null, "expected TablePlus staged changes cluster");
+  assert(app.layout("id:titlebar-safe-mode-btn") !== null, "expected TablePlus safe mode lock button");
+  assert(app.layout("id:titlebar-status-pill") !== null, "expected TablePlus center status pill");
 
   // Single-panel left & right sidebars must not display redundant dock title tabs
   const visibleTexts = app.texts();
+  assert(!visibleTexts.includes("Objects"), "center dock should not render a pinned Objects tab");
   assert(!visibleTexts.includes("Connections"), "left sidebar should not render a redundant Connections dock title");
   assert(!visibleTexts.includes("Info"), "right sidebar should not render a redundant Info dock title");
 
@@ -389,6 +392,8 @@ test("opens Navicat 2-step New Connection wizard in native secondary window", as
   const app = await openMainWorkspace();
   await app.waitFor("Welcome to Navidog");
 
+  await app.press("label:Command Palette…");
+  await app.waitFor("New Connection");
   await app.press("New Connection");
   await app.waitUntil(() => app.windowIds().includes("connection-editor"));
 
@@ -467,7 +472,7 @@ test("opens SQL Query Workbench and supports saving local .sql query files", asy
   await app.waitFor("Welcome to Navidog");
 
   // Click the single unified toolbar New Query button (must not freeze/throw infinite loop)
-  await app.press("New Query");
+  await app.press("id:titlebar-new-query-btn");
   await app.waitFor("id:query-workbench");
   await app.waitFor("Run All");
   await app.waitFor("Save");
@@ -491,7 +496,7 @@ test("opens SQL Query Workbench and supports saving local .sql query files", asy
 test("asks before closing a query tab with unsaved SQL", async () => {
   const app = await openMainWorkspace();
   await app.waitFor("Welcome to Navidog");
-  await app.press("New Query");
+  await app.press("id:titlebar-new-query-btn");
   await app.waitFor("id:query-workbench");
   await app.type("id:query-workbench", "select 1");
 
@@ -1084,6 +1089,8 @@ test("Redis prefix tree, URI parsing, and New Connection Redis wizard work end-t
   // UI wizard: New Connection -> Redis engine card -> Redis-specific fields.
   const app = await openMainWorkspace();
   await app.waitFor("Welcome to Navidog");
+  await app.press("label:Command Palette…");
+  await app.waitFor("New Connection");
   await app.press("New Connection");
   await app.waitUntil(() => app.windowIds().includes("connection-editor"));
   await app.waitFor("Redis");
@@ -1215,7 +1222,7 @@ test("AutoScrollView sticks to bottom on append and toggles floating jump-to-bot
   // 2. Verify AutoScrollView mounts cleanly in both AI Assistant and Query Messages tabs with button hidden at rest
   const app = await openMainWorkspace();
   await app.waitFor("Welcome to Navidog");
-  await app.press("New Query");
+  await app.press("id:titlebar-new-query-btn");
   await app.waitFor("id:query-workbench");
   await app.waitFor("id:query-messages-scroll");
   assert(
@@ -1604,6 +1611,52 @@ test("persists per-table filters across tab reopen and app restart via Storage",
     resetTableFiltersCacheForTest();
     if (prevRaw != null) await Storage.setItem(TABLE_FILTER_STORAGE_KEY, prevRaw);
     else await Storage.removeItem(TABLE_FILTER_STORAGE_KEY);
+  }
+});
+
+test("TitleBar Safe Mode lock popover opens and switches Safe Mode on an active connection", async () => {
+  const connId = `test-safemode-${Date.now()}`;
+  nativeApi.saveConnection({
+    id: connId,
+    name: "SafeMode SQLite Test",
+    dialect: "sqlite",
+    groupId: null,
+    color: "blue",
+    host: "",
+    port: 0,
+    username: "",
+    database: "main",
+    sqlitePath: ":memory:",
+    savePassword: false,
+    connectTimeoutSecs: 10,
+    readTimeoutSecs: 30,
+    charset: null,
+    extraParams: {},
+    ssl: { enabled: false, mode: "disable", caCertPath: null, clientCertPath: null, clientKeyPath: null },
+    ssh: { enabled: false, host: "", port: 22, username: "", authMethod: "password", privateKeyPath: null, saveSecret: false },
+    notes: null,
+    aiPolicy: "full",
+    aiRules: null,
+    readOnly: false,
+    isProduction: false,
+    safeMode: "silent",
+    redis: { mode: "standalone", db: 0, sentinelMasterName: null, nodes: [], keySeparator: ":" },
+  });
+
+  try {
+    const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
+    await app.waitUntil(() => app.windowIds().includes("connection-manager"));
+    await app.waitFor("SafeMode SQLite Test");
+    await app.press(`id:conn-manager-connect-${connId}`);
+    await app.waitUntil(() => app.windowIds().includes("main"));
+    await app.waitFor("id:titlebar-safe-mode-btn");
+
+    await app.press("id:titlebar-safe-mode-btn");
+    await app.waitFor("id:safe-mode-option-alert2");
+    await app.press("id:safe-mode-option-alert2");
+    await app.waitUntil(() => app.layout("id:safe-mode-option-alert2") === null);
+  } finally {
+    nativeApi.deleteConnection(connId);
   }
 });
 

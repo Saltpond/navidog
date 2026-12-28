@@ -144,7 +144,7 @@ export function createDefaultDockLayout(): DockAreaLayout {
       type: "split",
       id: 1,
       axis: "horizontal",
-      children: [{ type: "tabs", id: 2, panels: [OBJECTS_HOME_TAB_ID], activeIndex: 0 }],
+      children: [{ type: "tabs", id: 2, panels: [], activeIndex: 0 }],
     },
     right: {
       layout: {
@@ -176,7 +176,7 @@ export const dockLayout = signal<DockAreaLayout>(createDefaultDockLayout());
 export const tabsById = signal<Record<string, WorkspaceTab>>({});
 export const detachedWindows = signal<DetachedTabWindow[]>([]);
 export const lastFocusedWindowId = signal<string>("main");
-export const activeTabId = signal<string | null>(OBJECTS_HOME_TAB_ID);
+export const activeTabId = signal<string | null>(null);
 
 /** Records the most recently focused non-modal app window for modal dialog parenting. */
 export function markWindowFocused(windowId: string): void {
@@ -229,6 +229,7 @@ export const settingsInitialTab = signal<SettingsTabId>("general");
 export const settingsRequestNonce = signal(0);
 export const commandPaletteOpen = signal(false);
 export const quickOpenOpen = signal(false);
+export const commandLoggerOpen = signal(false);
 export const connectionDialogState = signal<{ open: boolean; editId?: string | null }>({
   open: false,
   editId: null,
@@ -283,7 +284,7 @@ function sanitizeNode(node: DockNode, validIds: Set<string>, seen: Set<string>):
     const panels: string[] = [];
     for (const id of node.panels) {
       if (seen.has(id)) continue;
-      if (id === OBJECTS_HOME_TAB_ID || isDockUtilityPanel(id) || validIds.has(id)) {
+      if (isDockUtilityPanel(id) || validIds.has(id)) {
         seen.add(id);
         panels.push(id);
       }
@@ -427,7 +428,7 @@ export function syncActiveTabToMainDock(): void {
   if (centerActive && !isDockUtilityPanel(centerActive)) {
     activeTabId.set(centerActive);
   } else {
-    activeTabId.set(OBJECTS_HOME_TAB_ID);
+    activeTabId.set(null);
   }
 }
 
@@ -478,7 +479,7 @@ export function isPanelInSideDock(layout: DockAreaLayout, panelId: string): bool
 
 function sanitizeLayout(raw: DockAreaLayout, validIds: Set<string>): DockAreaLayout {
   const seen = new Set<string>();
-  const center = ensureObjectsTabInCenter(sanitizeNode(raw.center, validIds, seen));
+  const center = sanitizeNode(raw.center, validIds, seen);
   let left: DockRegion | null | undefined = raw.left
     ? { ...raw.left, layout: sanitizeNode(raw.left.layout, validIds, seen) }
     : null;
@@ -549,10 +550,9 @@ export async function hydrateWorkspace(): Promise<void> {
     tabsById.set(restoredTabs);
 
     const restoredActiveId =
-      parsed.activeTabId &&
-      (parsed.activeTabId === OBJECTS_HOME_TAB_ID || validIds.has(parsed.activeTabId))
+      parsed.activeTabId && validIds.has(parsed.activeTabId)
         ? parsed.activeTabId
-        : OBJECTS_HOME_TAB_ID;
+        : (Object.keys(restoredTabs)[0] ?? null);
 
     if (parsed.layout && parsed.layout.center) {
       let sanitized = sanitizeLayout(parsed.layout, validIds);
@@ -922,7 +922,7 @@ export function closeWorkspaceTab(tabId: string): void {
     });
     const remaining = collectPanelIds(dockLayout().center).filter((id) => !isDockUtilityPanel(id));
     if (activeTabId() === tabId) {
-      activeTabId.set(remaining.length > 0 ? remaining[remaining.length - 1] : OBJECTS_HOME_TAB_ID);
+      activeTabId.set(remaining.length > 0 ? remaining[remaining.length - 1] : null);
     }
     scheduleWorkspacePersist();
   });
@@ -936,7 +936,7 @@ export function closeOtherWorkspaceTabs(keepId: string): void {
 }
 
 export function closeAllWorkspaceTabs(): void {
-  promptOrClose(documentTabIds(), OBJECTS_HOME_TAB_ID);
+  promptOrClose(documentTabIds(), undefined);
 }
 
 export function duplicateWorkspaceTab(tabId: string): void {
@@ -1106,7 +1106,7 @@ export function resetDockLayout(): void {
   animatePanelLayout();
   const detachedIds = new Set(detachedWindows().map((w) => w.tabId));
   const openTabIds = Object.keys(tabsById()).filter((id) => !detachedIds.has(id));
-  const centerPanels = [OBJECTS_HOME_TAB_ID, ...openTabIds];
+  const centerPanels = [...openTabIds];
   const curActive = activeTabId();
   const activeIdx = curActive ? Math.max(0, centerPanels.indexOf(curActive)) : 0;
 
