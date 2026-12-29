@@ -660,7 +660,13 @@ function ensureObjectsTabInCenter(node: DockNode): DockNode {
   const existing = collectPanelIds(node);
   if (existing.includes(OBJECTS_HOME_TAB_ID)) return node;
   if (node.type === "tabs") {
-    return { ...node, panels: [OBJECTS_HOME_TAB_ID, ...node.panels], activeIndex: 0 };
+    const hasPanels = node.panels.length > 0;
+    const prevActive = node.activeIndex ?? 0;
+    return {
+      ...node,
+      panels: [OBJECTS_HOME_TAB_ID, ...node.panels],
+      activeIndex: hasPanels ? prevActive + 1 : 0,
+    };
   }
   if (node.children.length === 0) {
     return {

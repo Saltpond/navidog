@@ -75,8 +75,8 @@ export function ObjectListView(props: ObjectListViewProps) {
   const db = () => (props.syncedCategory ? activeDatabase() : (props.tab.database ?? null));
   const schema = () =>
     props.syncedCategory
-      ? (activeSchema() ?? activeDatabase())
-      : (props.tab.schema ?? props.tab.database ?? null);
+      ? activeSchema()
+      : (props.tab.schema ?? null);
 
   const isScopeLoading = () =>
     busy() ||

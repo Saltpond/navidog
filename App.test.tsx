@@ -2340,6 +2340,97 @@ test("Reconnect reloads sidebar tables and preserves open tabs without manual re
   }
 });
 
+test("switches between TablePlus and Navicat styles live in Settings without disconnecting", async () => {
+  const { unlink } = await import("fs/promises");
+  const dbPath = `/tmp/navidog-uistyle-test-${Date.now()}.sqlite`;
+  const connId = `test-uistyle-${Date.now()}`;
+  const tabId = `table:${connId}:main::items`;
+
+  nativeApi.saveConnection({
+    id: connId,
+    name: "Dual Style SQLite",
+    dialect: "sqlite",
+    groupId: null,
+    color: "blue",
+    host: "",
+    port: 0,
+    username: "",
+    database: "main",
+    sqlitePath: dbPath,
+    savePassword: false,
+    connectTimeoutSecs: 10,
+    readTimeoutSecs: 30,
+    charset: null,
+    extraParams: {},
+    ssl: { enabled: false, mode: "disable", caCertPath: null, clientCertPath: null, clientKeyPath: null },
+    ssh: { enabled: false, host: "", port: 22, username: "", authMethod: "password", privateKeyPath: null, saveSecret: false },
+    notes: null,
+    aiPolicy: "full",
+    aiRules: null,
+    readOnly: false,
+    isProduction: false,
+    safeMode: "silent",
+    redis: { mode: "standalone", db: 0, sentinelMasterName: null, nodes: [], keySeparator: ":" },
+  });
+
+  try {
+    await nativeApi.connect(connId);
+    await nativeApi.executeSql(
+      connId,
+      "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO items VALUES (1, 'alpha');",
+      "main",
+    );
+    nativeApi.disconnect(connId);
+
+    const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
+    await app.waitUntil(() => app.windowIds().includes("connection-manager"));
+    await app.waitFor("Dual Style SQLite");
+    await app.press(`id:conn-manager-row-${connId}`);
+    await app.press(`id:conn-manager-row-${connId}`);
+    await app.waitUntil(() => app.windowIds().includes("main"));
+    await app.waitFor("items");
+
+    // Open table tab while in TablePlus mode.
+    await app.press("items");
+    await app.waitFor(`id:dock-tab-${tabId}`);
+    expect(app.layout("id:dock-tab-objects")).toBeNull();
+    expect(app.layout("id:navicat-status-bar")).toBeNull();
+
+    // Open Settings and verify Startup Behavior is shown in TablePlus mode.
+    await app.press("label:Settings…");
+    await app.waitUntil(() => app.windowIds().includes("settings"));
+    await app.waitFor("id:settings-ui-style-navicat");
+    expect(app.layout("id:settings-startup-behavior")).not.toBeNull();
+
+    // Hot-switch to Navicat style.
+    await app.press("id:settings-ui-style-navicat");
+    await app.waitUntil(() => app.layout("id:settings-startup-behavior") === null);
+
+    // Main window immediately switches to Navicat shell with pinned Objects tab, StatusBar,
+    // SQL Command Logger button, and NavicatTableViewer with restored GridToolbar ("1 × 2").
+    await app.waitFor("id:dock-tab-objects");
+    await app.waitFor("id:navicat-status-bar");
+    await app.waitFor("id:navicat-titlebar-command-logger");
+    await app.waitFor(`id:dock-tab-${tabId}`);
+    await app.waitFor("1 × 2");
+
+    // Hot-switch back to TablePlus style: Objects tab & StatusBar disappear, open table tab stays live.
+    await app.press("id:settings-ui-style-tableplus");
+    await app.waitFor("id:settings-startup-behavior");
+    await app.waitUntil(() => app.layout("id:dock-tab-objects") === null);
+    await app.waitUntil(() => app.layout("id:navicat-status-bar") === null);
+    expect(app.layout(`id:dock-tab-${tabId}`)).not.toBeNull();
+  } finally {
+    nativeApi.disconnect(connId);
+    nativeApi.deleteConnection(connId);
+    try {
+      await unlink(dbPath);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+});
+
 
 
 
