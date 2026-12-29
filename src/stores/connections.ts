@@ -37,7 +37,6 @@ import {
 import {
   addOpenedDatabaseToSession,
   allocateWorkspaceForConnectionManager,
-  focusObjectsInSession,
   getFocusedWorkspaceSession,
   mainActiveConnectionId,
   mainActiveDatabase,
@@ -1202,6 +1201,7 @@ export function openTableTab(
   table: string,
   database?: string | null,
   schema?: string | null,
+  options?: { preview?: boolean },
 ): void {
   const connName = getConnectionById(connectionId)?.name;
   const scopeLabel = schema || database;
@@ -1219,20 +1219,8 @@ export function openTableTab(
     schema: schema ?? undefined,
     objectName: table,
     objectKind: "table",
+    preview: options?.preview ?? false,
   });
-}
-
-export function openObjectListTab(
-  connectionId: string,
-  database?: string | null,
-  schema?: string | null,
-  kind: ObjectKind = "table",
-): void {
-  const session = getFocusedWorkspaceSession();
-  session.activeConnectionId.set(connectionId);
-  if (database !== undefined) session.activeDatabase.set(database);
-  if (schema !== undefined) session.activeSchema.set(schema);
-  focusObjectsInSession(session, kind);
 }
 
 function designerTitle(objectKind: ObjectKind, objectName?: string | null): string {
@@ -1269,6 +1257,7 @@ export function openDesignerTab(
   objectName?: string | null,
   database?: string | null,
   schema?: string | null,
+  options?: { preview?: boolean },
 ): void {
   openTabInSession(getFocusedWorkspaceSession(), {
     id: `designer:${connectionId}:${database ?? ""}:${schema ?? ""}:${objectKind}:${objectName ?? "new-" + Date.now()}`,
@@ -1279,6 +1268,7 @@ export function openDesignerTab(
     schema: schema ?? undefined,
     objectName: objectName ?? undefined,
     objectKind,
+    preview: options?.preview ?? false,
   });
 }
 

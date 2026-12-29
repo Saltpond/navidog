@@ -32,7 +32,6 @@ import {
   objectsByScope,
   openDatabaseInSession,
   openDesignerTab,
-  openObjectListTab,
   openQueryTabForConnection,
   openRedisBrowserTab,
   openSavedQueryTab,
@@ -210,9 +209,26 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
     if (!meta || !meta.connectionId) return;
     if (meta.type === "object" && meta.kind) {
       if (meta.kind === "table" || meta.kind === "view") {
-        openTableTab(meta.connectionId, meta.name, meta.database, meta.schema);
+        openTableTab(meta.connectionId, meta.name, meta.database, meta.schema, { preview: false });
       } else {
-        openDesignerTab(meta.connectionId, meta.kind, meta.name, meta.database, meta.schema);
+        openDesignerTab(meta.connectionId, meta.kind, meta.name, meta.database, meta.schema, {
+          preview: false,
+        });
+      }
+    }
+  };
+
+  const handleItemPress = (id: string, clicks: number) => {
+    if (clicks >= 2) return;
+    const meta = metaMap.get(id);
+    if (!meta || !meta.connectionId) return;
+    if (meta.type === "object" && meta.kind) {
+      if (meta.kind === "table" || meta.kind === "view") {
+        openTableTab(meta.connectionId, meta.name, meta.database, meta.schema, { preview: true });
+      } else {
+        openDesignerTab(meta.connectionId, meta.kind, meta.name, meta.database, meta.schema, {
+          preview: true,
+        });
       }
     }
   };
@@ -583,7 +599,7 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
 
           {/* Right main sidebar: Items / Queries / History */}
           <View class="min-w-0 flex-1 bg-transparent">
-            <View class="h-[34px] flex-row items-center gap-0.5 border-b border-hairline px-2">
+            <View class="h-[34px] flex-row items-center gap-0.5 px-2 pt-1">
               {(
                 [
                   { id: "items", label: () => t("navigator.tab_items") },
@@ -596,16 +612,16 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
                   <BaseButton
                     testID={`navigator-tab-${seg.id}`}
                     onPress={() => activeTab.set(seg.id)}
-                    class={`h-6 flex-1 items-center justify-center rounded-[6px] transition-colors duration-120 ${
+                    class={`h-[25px] flex-1 items-center justify-center rounded-[6px] transition-colors duration-120 ${
                       selectedSeg()
                         ? isMac
-                          ? "bg-foreground/14"
+                          ? "bg-foreground/10"
                           : "bg-accent"
-                        : "hover:bg-foreground/8"
+                        : "hover:bg-foreground/6"
                     }`}
                   >
                     <Text
-                      class={`text-[11px] ${
+                      class={`text-[11.5px] ${
                         selectedSeg()
                           ? "font-semibold text-foreground"
                           : "font-medium text-muted-foreground"
@@ -618,14 +634,13 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
               })}
             </View>
 
-            <View class="flex-row items-center gap-1.5 border-b border-hairline px-2 py-1.5">
+            <View class="flex-row items-center gap-1.5 px-2 pt-1.5 pb-1">
               <SearchInput
-                glass
                 value={filter()}
                 onChange={(v) => setFilterDebounced(v)}
                 placeholder={searchPlaceholder()}
                 accessibilityLabel={searchPlaceholder()}
-                class="min-w-0 flex-1"
+                class="h-[26px] min-w-0 flex-1 border-hairline bg-card/80"
               />
             </View>
 
@@ -643,6 +658,7 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
                     expanded={expanded()}
                     onExpandedChange={(e) => expanded.set(e.expanded)}
                     onExpand={(e) => handleExpand(e.id)}
+                    onItemPress={(e) => handleItemPress(e.id, e.clicks)}
                     onAction={(e) => handleAction(e.id)}
                     accessibilityLabel={t("shell.sidebar_title")}
                     renderItem={(entry: TreeEntry) => {
@@ -693,7 +709,7 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
                           </If>
                           <If when={meta?.count !== undefined && meta.count > 0}>
                             <Text
-                              class="font-mono text-[10px] text-muted-foreground/80"
+                              class="font-mono text-[10px] text-muted-foreground/55"
                               style={{ fontVariant: ["tabular-nums"] }}
                             >
                               {meta?.count}
@@ -708,7 +724,7 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
               {activeTab() === "history" && renderHistoryPane()}
             </View>
 
-            <View class="h-9 flex-row items-center justify-between border-t border-hairline px-2">
+            <View class="h-9 flex-row items-center justify-between px-2">
               <View class="flex-row items-center gap-0.5">
                 <IconButton
                   testID="navigator-add-item"

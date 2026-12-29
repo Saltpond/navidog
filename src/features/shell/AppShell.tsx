@@ -39,14 +39,15 @@ import {
   isPanelInSideDock,
   isSingleTabSideDockPanel,
   NAVIGATOR_PANEL_ID,
-  OBJECTS_HOME_TAB_ID,
   statusInfo,
   type WorkspaceTab,
 } from "../../stores/workspace";
 import {
   closeTabInSession,
+  focusTabInSession,
   getFocusedWorkspaceSession,
   mainWorkspaceSession,
+  pinTabInSession,
   setActiveTabInSession,
   setDockLayoutInSession,
   type WorkspaceSession,
@@ -64,7 +65,6 @@ import { TableDesigner } from "../designer/TableDesigner";
 import { InspectorPanel } from "../inspector/InspectorPanel";
 import { CreateDbSchemaDialog, MaintenanceView } from "../maintenance/MaintenanceView";
 import { NavigatorTree } from "../navigator/NavigatorTree";
-import { ObjectListView } from "../objects/ObjectListView";
 import { QueryWorkbench } from "../query/QueryWorkbench";
 import { RedisBrowserView } from "../redis/RedisBrowserView";
 import { RedisConsoleView } from "../redis/RedisConsoleView";
@@ -87,17 +87,8 @@ export interface AppShellSlots {
   renderOverlays?: () => JSX.Element;
 }
 
-const HOME_OBJECTS_TAB: WorkspaceTab = {
-  id: OBJECTS_HOME_TAB_ID,
-  kind: "objects",
-  title: "",
-  connectionId: "",
-};
-
 function tabIcon(tab: WorkspaceTab): IconName {
   switch (tab.kind) {
-    case "objects":
-      return "layers";
     case "table":
       return "table";
     case "query":
@@ -218,12 +209,8 @@ function ConnectedTabGate(props: { tab: WorkspaceTab; children: JSX.Element }) {
   );
 }
 
-/** Reactive pinned home tab content — swaps between WelcomeSurface, RedisDatabasesHomeView, and ObjectListView. */
-function ObjectsHomePanel(props: { session: WorkspaceSession }) {
-  const isConnected = () => {
-    const cid = props.session.activeConnectionId();
-    return Boolean(cid && connectedStatus()[cid]);
-  };
+/** Empty center workspace fallback: shows Redis databases overview for Redis, else WelcomeSurface. */
+function EmptyWorkspacePanel(props: { session: WorkspaceSession }) {
   const activeRedisConnId = () => {
     const cid = props.session.activeConnectionId();
     if (!cid || !connectedStatus()[cid]) return null;
@@ -232,13 +219,8 @@ function ObjectsHomePanel(props: { session: WorkspaceSession }) {
   };
 
   return (
-    <If when={isConnected()} else={<WelcomeSurface />}>
-      <If
-        when={activeRedisConnId()}
-        else={<ObjectListView tab={HOME_OBJECTS_TAB} syncedCategory session={props.session} />}
-      >
-        {(cid) => <RedisDatabasesHomeView connectionId={cid()} />}
-      </If>
+    <If when={activeRedisConnId()} else={<WelcomeSurface />}>
+      {(cid) => <RedisDatabasesHomeView connectionId={cid()} />}
     </If>
   );
 }
@@ -333,6 +315,8 @@ function StatusBar(props: { session: WorkspaceSession }) {
 
 export function AppShell(props: AppShellSlots) {
   const session = props.session ?? mainWorkspaceSession;
+  let lastTabClickPanel: string | null = null;
+  let lastTabClickAt = 0;
 
   if (session.isMain) {
     registerGlobalActionHandlers({
@@ -344,18 +328,21 @@ export function AppShell(props: AppShellSlots) {
   }
 
   const openTabContextMenu = (panelId: string, pagePos: { x: number; y: number }) => {
-    const isHome = panelId === OBJECTS_HOME_TAB_ID;
     const tab = session.tabsById()[panelId];
     const hasOtherTabs = Object.keys(session.tabsById()).some((id) => id !== panelId);
     showContextMenu(
       [
-        !isHome
+        tab?.preview
           ? {
-              label: t("menu.close_tab"),
-              shortcut: "mod+w",
-              onSelect: () => closeTabInSession(session, panelId),
+              label: t("menu.keep_tab_open"),
+              onSelect: () => pinTabInSession(session, panelId),
             }
           : null,
+        {
+          label: t("menu.close_tab"),
+          shortcut: "mod+w",
+          onSelect: () => closeTabInSession(session, panelId),
+        },
         session.isMain
           ? {
               label: t("menu.close_other_tabs"),
@@ -396,12 +383,6 @@ export function AppShell(props: AppShellSlots) {
       return props.renderTabContent(tab);
     }
     switch (tab.kind) {
-      case "objects":
-        return (
-          <ConnectedTabGate tab={tab}>
-            <ObjectListView tab={tab} />
-          </ConnectedTabGate>
-        );
       case "table":
         return (
           <ConnectedTabGate tab={tab}>
@@ -499,7 +480,6 @@ export function AppShell(props: AppShellSlots) {
           }
         }}
         panels={[
-          { id: OBJECTS_HOME_TAB_ID, closable: false, zoomable: false },
           { id: NAVIGATOR_PANEL_ID, closable: false, zoomable: false },
           { id: INSPECTOR_PANEL_ID, closable: false, zoomable: false },
           { id: AI_PANEL_ID, closable: false, zoomable: false },
@@ -509,7 +489,7 @@ export function AppShell(props: AppShellSlots) {
         ]}
         renderEmpty={() => (
           <View class="flex-1 bg-background">
-            <WelcomeSurface />
+            <EmptyWorkspacePanel session={session} />
           </View>
         )}
         renderToolbar={(dockTab) => {
@@ -576,48 +556,59 @@ export function AppShell(props: AppShellSlots) {
               </View>
             );
           }
-          if (dockTab.panel === OBJECTS_HOME_TAB_ID) {
-            const isRedisHome = () => {
-              const cid = session.activeConnectionId();
-              if (!cid || !connectedStatus()[cid]) return false;
-              return connections().find((c) => c.id === cid)?.dialect === "redis";
-            };
-            return (
-              <View class={`h-[34px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
-                <View
-                  class={pillCls}
-                  onContextMenu={(e) => openTabContextMenu(OBJECTS_HOME_TAB_ID, e.pagePosition)}
-                >
-                  <Icon
-                    name={isRedisHome() ? "redis" : "layers"}
-                    size={12}
-                    tone={dockTab.active ? "primary" : "muted-foreground"}
-                  />
-                  <Text class="text-xs font-medium text-foreground">
-                    {isRedisHome() ? t("redis.databases_tab") : t("app.objects_tab")}
-                  </Text>
-                </View>
-              </View>
-            );
-          }
-          const tab = session.tabsById()[dockTab.panel];
+          const tab = () => session.tabsById()[dockTab.panel];
+          const handleTabTitlePress = (clickCount: number) => {
+            if (!dockTab.active) {
+              focusTabInSession(session, dockTab.panel);
+            }
+            if (clickCount >= 2) {
+              lastTabClickPanel = null;
+              lastTabClickAt = 0;
+              pinTabInSession(session, dockTab.panel);
+              return;
+            }
+            const now = Date.now();
+            if (lastTabClickPanel === dockTab.panel && now - lastTabClickAt < 400) {
+              lastTabClickPanel = null;
+              lastTabClickAt = 0;
+              pinTabInSession(session, dockTab.panel);
+              return;
+            }
+            lastTabClickPanel = dockTab.panel;
+            lastTabClickAt = now;
+          };
           return (
             <View class={`h-[34px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
               <View
                 testID={`dock-tab-${dockTab.panel}`}
                 class={pillCls}
-                tooltip={tab ? <AppTooltip text={tab.title} /> : undefined}
+                tooltip={tab() ? <AppTooltip text={tab()!.title} /> : undefined}
                 onContextMenu={(e) => openTabContextMenu(dockTab.panel, e.pagePosition)}
               >
-                {tab && (
-                  <>
-                    <Icon name={tabIcon(tab)} size={12} tone={dockTab.active ? "primary" : "muted-foreground"} />
-                    <Text class="text-xs text-foreground">
-                      {formatTabLabel(tab.title)}
-                    </Text>
-                    {tab.dirty && <View class="size-1.5 rounded-full bg-primary" />}
-                  </>
-                )}
+                <If when={tab()}>
+                  {(tItem) => (
+                    <View
+                      testID={`dock-tab-title-${dockTab.panel}`}
+                      class="flex-row items-center gap-1.5"
+                      onPress={(e) => handleTabTitlePress(e.clickCount)}
+                    >
+                      <Icon
+                        name={tabIcon(tItem())}
+                        size={12}
+                        tone={dockTab.active ? "primary" : "muted-foreground"}
+                      />
+                      <Text
+                        testID={`dock-tab-label-${dockTab.panel}`}
+                        class={`text-xs text-foreground ${tItem().preview ? "italic" : ""}`}
+                      >
+                        {formatTabLabel(tItem().title)}
+                      </Text>
+                      <If when={Boolean(tItem().dirty)}>
+                        <View class="size-1.5 rounded-full bg-primary" />
+                      </If>
+                    </View>
+                  )}
+                </If>
                 <View
                   class="shrink-0"
                   onTouchStart={(e) => e.stopPropagation()}
@@ -672,18 +663,11 @@ export function AppShell(props: AppShellSlots) {
               </View>
             );
           }
-          if (panel.id === OBJECTS_HOME_TAB_ID) {
-            return (
-              <View class="flex-1 bg-background">
-                <ObjectsHomePanel session={session} />
-              </View>
-            );
-          }
           const tab = session.tabsById()[panel.id];
           if (!tab) {
             return (
               <View class="flex-1 bg-background">
-                <WelcomeSurface />
+                <EmptyWorkspacePanel session={session} />
               </View>
             );
           }

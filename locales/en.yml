@@ -6,7 +6,6 @@ app:
   connecting: Connecting…
   running: Executing query…
   saving: Saving changes…
-  objects_tab: Objects
   no_connection: No connection selected
   welcome_title: Welcome to Navidog
   welcome_subtitle: Connect to MySQL, PostgreSQL, SQLite, or Redis to browse data, edit records, and run queries or commands.
@@ -27,6 +26,7 @@ menu:
   new_table: New Table…
   refresh: Refresh
   close_tab: Close Tab
+  keep_tab_open: Keep Open
   close_other_tabs: Close Other Tabs
   close_all_tabs: Close All Tabs
   duplicate_tab: Duplicate Tab

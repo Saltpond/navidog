@@ -4,23 +4,20 @@ import { Window, isAvailable as desktopAvailable } from "nsh/desktop";
 import { animatePanelLayout } from "../theme/motion";
 import {
   activeTabId as globalActiveTabId,
-  activeObjectCategory as globalActiveObjectCategory,
   createDefaultDockLayout,
   dockLayout as globalDockLayout,
-  focusObjectsTab as globalFocusObjectsTab,
   INSPECTOR_PANEL_ID,
   mainWindowOpen,
   markWindowFocused,
-  OBJECTS_HOME_TAB_ID,
   openMainWindow,
   openWorkspaceTab as globalOpenWorkspaceTab,
+  pinWorkspaceTab as globalPinWorkspaceTab,
   requestCloseWorkspaceTab as globalRequestCloseWorkspaceTab,
   scheduleWorkspacePersist,
   setDockLayoutPersisted,
   tabsById as globalTabsById,
   toggleInspector as globalToggleInspector,
   toggleSidebar as globalToggleSidebar,
-  type ObjectCategoryKind,
   type WorkspaceTab,
 } from "./workspace";
 export interface OpenedDatabaseEntry {
@@ -34,7 +31,6 @@ export interface DatabaseTabSnapshot {
   center: DockNode;
   tabsById: Record<string, WorkspaceTab>;
   activeTabId: string | null;
-  activeObjectCategory: ObjectCategoryKind;
 }
 
 export interface WorkspaceSession {
@@ -47,7 +43,6 @@ export interface WorkspaceSession {
   dockLayout: Signal<DockAreaLayout>;
   tabsById: Signal<Record<string, WorkspaceTab>>;
   activeTabId: Signal<string | null>;
-  activeObjectCategory: Signal<ObjectCategoryKind>;
   openConnectionPickerOpen: Signal<boolean>;
   openDatabasePickerOpen: Signal<boolean>;
   /** Per-DB center tab snapshots so switching DBs in the left rail isolates open tabs. */
@@ -74,7 +69,6 @@ function createDefaultSnapshot(): DatabaseTabSnapshot {
     center: createDefaultCenterNode(),
     tabsById: {},
     activeTabId: null,
-    activeObjectCategory: "table",
   };
 }
 
@@ -83,7 +77,6 @@ function captureCurrentSnapshot(session: WorkspaceSession): DatabaseTabSnapshot 
     center: session.dockLayout().center,
     tabsById: { ...session.tabsById() },
     activeTabId: session.activeTabId(),
-    activeObjectCategory: session.activeObjectCategory(),
   };
 }
 
@@ -91,7 +84,6 @@ function applySnapshotToSession(session: WorkspaceSession, snap: DatabaseTabSnap
   batch(() => {
     session.tabsById.set({ ...snap.tabsById });
     session.activeTabId.set(snap.activeTabId);
-    session.activeObjectCategory.set(snap.activeObjectCategory);
     session.dockLayout.update((layout) => ({
       ...layout,
       center: snap.center,
@@ -143,7 +135,6 @@ export const mainWorkspaceSession: WorkspaceSession = {
   dockLayout: globalDockLayout,
   tabsById: globalTabsById,
   activeTabId: globalActiveTabId,
-  activeObjectCategory: globalActiveObjectCategory,
   openConnectionPickerOpen: signal(false),
   openDatabasePickerOpen: signal(false),
   dbSnapshots: new Map(),
@@ -185,7 +176,6 @@ export function createExtraWorkspaceSession(): WorkspaceSession {
     dockLayout: signal<DockAreaLayout>(createDefaultDockLayout()),
     tabsById: signal<Record<string, WorkspaceTab>>({}),
     activeTabId: signal<string | null>(null),
-    activeObjectCategory: signal<ObjectCategoryKind>("table"),
     openConnectionPickerOpen: signal(false),
     openDatabasePickerOpen: signal(false),
     dbSnapshots: new Map(),
@@ -409,6 +399,27 @@ function insertPanel(node: DockNode, panelId: string): { node: DockNode; inserte
   return { node: { ...node, children }, inserted: true };
 }
 
+function replacePanel(
+  node: DockNode,
+  oldPanelId: string,
+  newPanelId: string,
+): { node: DockNode; replaced: boolean } {
+  if (node.type === "tabs") {
+    const idx = node.panels.indexOf(oldPanelId);
+    if (idx < 0) return { node, replaced: false };
+    const panels = node.panels.map((id, i) => (i === idx ? newPanelId : id));
+    return { node: { ...node, panels, activeIndex: idx }, replaced: true };
+  }
+  let replaced = false;
+  const children = node.children.map((child) => {
+    if (replaced) return child;
+    const res = replacePanel(child, oldPanelId, newPanelId);
+    if (res.replaced) replaced = true;
+    return res.node;
+  });
+  return { node: { ...node, children }, replaced };
+}
+
 function removePanel(node: DockNode, panelId: string): DockNode {
   if (node.type === "tabs") {
     const idx = node.panels.indexOf(panelId);
@@ -427,12 +438,63 @@ function removePanel(node: DockNode, panelId: string): DockNode {
   return { ...node, children };
 }
 
+export function pinTabInSession(session: WorkspaceSession, tabId: string): void {
+  if (session.isMain) {
+    globalPinWorkspaceTab(tabId);
+    return;
+  }
+  session.tabsById.update((m) => {
+    const existing = m[tabId];
+    if (!existing || !existing.preview) return m;
+    return { ...m, [tabId]: { ...existing, preview: false } };
+  });
+}
+
+export function focusTabInSession(session: WorkspaceSession, tabId: string): void {
+  session.dockLayout.update((layout) => {
+    const focused = focusPanel(layout.center, tabId);
+    return focused.found ? { ...layout, center: focused.node } : layout;
+  });
+  session.activeTabId.set(tabId);
+  if (session.isMain) {
+    scheduleWorkspacePersist();
+  }
+}
+
 export function openTabInSession(session: WorkspaceSession, tab: WorkspaceTab): void {
   if (session.isMain) {
     globalOpenWorkspaceTab(tab);
     return;
   }
-  session.tabsById.update((m) => ({ ...m, [tab.id]: tab }));
+  const existing = session.tabsById()[tab.id];
+  const nextTab: WorkspaceTab = existing
+    ? { ...existing, ...tab, preview: existing.preview ? Boolean(tab.preview) : false }
+    : { ...tab, preview: Boolean(tab.preview) };
+
+  const previewToReplace =
+    !existing && nextTab.preview
+      ? (collectPanels(session.dockLayout().center).find((id) => {
+          const candidate = session.tabsById()[id];
+          return Boolean(candidate?.preview && !candidate.dirty && id !== tab.id);
+        }) ?? null)
+      : null;
+
+  if (previewToReplace) {
+    session.tabsById.update((m) => {
+      const copy = { ...m, [tab.id]: nextTab };
+      delete copy[previewToReplace];
+      return copy;
+    });
+    session.dockLayout.update((layout) => {
+      const replaced = replacePanel(layout.center, previewToReplace, tab.id);
+      if (replaced.replaced) return { ...layout, center: replaced.node };
+      return { ...layout, center: insertPanel(layout.center, tab.id).node };
+    });
+    session.activeTabId.set(tab.id);
+    return;
+  }
+
+  session.tabsById.update((m) => ({ ...m, [tab.id]: nextTab }));
   session.dockLayout.update((layout) => {
     const focused = focusPanel(layout.center, tab.id);
     if (focused.found) return { ...layout, center: focused.node };
@@ -446,7 +508,6 @@ export function closeTabInSession(session: WorkspaceSession, tabId: string): voi
     globalRequestCloseWorkspaceTab(tabId);
     return;
   }
-  if (tabId === OBJECTS_HOME_TAB_ID) return;
   session.tabsById.update((m) => {
     if (!(tabId in m)) return m;
     const copy = { ...m };
@@ -461,20 +522,6 @@ export function closeTabInSession(session: WorkspaceSession, tabId: string): voi
     const remaining = Object.keys(session.tabsById());
     session.activeTabId.set(remaining[remaining.length - 1] ?? null);
   }
-}
-
-export function focusObjectsInSession(session: WorkspaceSession, category?: ObjectCategoryKind): void {
-  if (session.isMain) {
-    if (category) session.activeObjectCategory.set(category);
-    globalFocusObjectsTab();
-    return;
-  }
-  if (category) session.activeObjectCategory.set(category);
-  session.dockLayout.update((layout) => {
-    const focused = focusPanel(layout.center, OBJECTS_HOME_TAB_ID);
-    return focused.found ? { ...layout, center: focused.node } : layout;
-  });
-  session.activeTabId.set(OBJECTS_HOME_TAB_ID);
 }
 
 export function isSidebarOpenInSession(session: WorkspaceSession): boolean {

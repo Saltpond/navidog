@@ -2,7 +2,7 @@ import type { Point } from "nsh";
 import type { MenuItem } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { showContextMenu } from "../../lib/contextMenu";
-import type { ColumnDraft, Dialect } from "../../lib/native";
+import type { ColumnDraft, Dialect, IndexInfo } from "../../lib/native";
 import {
   collationsForCharset,
   displayColumnExtra,
@@ -232,4 +232,103 @@ export function openExtraMenu(
     ],
     pos,
   );
+}
+
+const PG_INDEX_ALGORITHMS = ["btree", "hash", "gin", "gist", "spgist", "brin"];
+const MYSQL_INDEX_ALGORITHMS = ["BTREE", "HASH", "FULLTEXT", "SPATIAL"];
+
+export function openIndexAlgorithmMenu(
+  ix: IndexInfo,
+  dialect: Dialect,
+  pos: Point,
+  onPatch: (patch: Partial<IndexInfo>) => void,
+  onManualEdit: () => void,
+): void {
+  if (ix.primary || dialect === "sqlite") return;
+  const cur = (ix.method ?? (dialect === "postgres" ? "btree" : "BTREE")).trim();
+  const options = dialect === "postgres" ? PG_INDEX_ALGORITHMS : MYSQL_INDEX_ALGORITHMS;
+  showContextMenu(
+    [
+      ...options.map((alg) => ({
+        label: alg,
+        checked: cur.toLowerCase() === alg.toLowerCase(),
+        onSelect: () => onPatch({ method: alg }),
+      })),
+      { type: "separator" },
+      {
+        label: t("designer.manual_input"),
+        onSelect: onManualEdit,
+      },
+    ],
+    pos,
+  );
+}
+
+export function openIndexUniqueMenu(
+  ix: IndexInfo,
+  pos: Point,
+  onPatch: (patch: Partial<IndexInfo>) => void,
+): void {
+  if (ix.primary) return;
+  showContextMenu(
+    [
+      {
+        label: "TRUE",
+        checked: ix.unique,
+        onSelect: () => onPatch({ unique: true }),
+      },
+      {
+        label: "FALSE",
+        checked: !ix.unique,
+        onSelect: () => onPatch({ unique: false }),
+      },
+    ],
+    pos,
+  );
+}
+
+export function openIndexColumnsMenu(
+  selectedColumns: string[],
+  allColumns: string[],
+  pos: Point,
+  onChange: (next: string[]) => void,
+  onManualEdit: () => void,
+  allowEmpty = false,
+): void {
+  const uniqueCols: string[] = [];
+  const seen = new Set<string>();
+  for (const col of [...allColumns, ...selectedColumns]) {
+    const trimmed = col.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      uniqueCols.push(trimmed);
+    }
+  }
+  const items: (MenuItem | null)[] = uniqueCols.map((col) => {
+    const idx = selectedColumns.indexOf(col);
+    const checked = idx >= 0;
+    const orderSuffix = checked && selectedColumns.length > 1 ? ` (${idx + 1})` : "";
+    return {
+      label: `${col}${orderSuffix}`,
+      checked,
+      onSelect: () => {
+        if (checked) {
+          const next = selectedColumns.filter((c) => c !== col);
+          if (next.length > 0 || allowEmpty) {
+            onChange(next);
+          }
+        } else {
+          onChange([...selectedColumns, col]);
+        }
+      },
+    };
+  });
+  if (items.length > 0) {
+    items.push({ type: "separator" });
+  }
+  items.push({
+    label: t("designer.manual_input"),
+    onSelect: onManualEdit,
+  });
+  showContextMenu(items, pos);
 }

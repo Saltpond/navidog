@@ -442,24 +442,6 @@ export function TableDesigner(props: TableDesignerProps) {
     return Boolean(meta && meta.name !== draft().name);
   };
 
-  const filteredDraftForView = (): TableDraft => {
-    const d = draft();
-    const q = searchText().trim().toLowerCase();
-    if (!props.embedded || !q) return d;
-    const sec = currentSection();
-    if (sec === "indexes") {
-      return {
-        ...d,
-        indexes: d.indexes.filter(
-          (ix) =>
-            ix.name.toLowerCase().includes(q) ||
-            ix.columns.some((col) => col.toLowerCase().includes(q)),
-        ),
-      };
-    }
-    return d;
-  };
-
   return (
     <View class="flex-1 bg-background" testID="table-designer">
       <If when={props.embedded}>
@@ -624,8 +606,9 @@ export function TableDesigner(props: TableDesignerProps) {
           tabId={props.tab.id}
           readOnly={Boolean(conn()?.readOnly)}
           dialect={dialect()}
-          draft={filteredDraftForView()}
+          draft={draft()}
           baseline={baselineDraft()}
+          searchText={props.embedded ? searchText() : ""}
           focusLastNonce={focusLastIndexNonce()}
           onPatchDraft={(patch) => mutateDraft((d) => ({ ...d, ...patch }))}
         />

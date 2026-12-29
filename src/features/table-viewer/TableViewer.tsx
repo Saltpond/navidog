@@ -1182,7 +1182,7 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
                 <Button
                   testID="table-columns-picker-btn"
                   size="xs"
-                  variant={hiddenColumns().size > 0 ? "primary" : "secondary"}
+                  variant={hiddenColumns().size > 0 ? "primary" : "soft"}
                   icon="columns"
                   label={
                     hiddenColumns().size > 0

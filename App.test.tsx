@@ -1,4 +1,4 @@
-import { open, test } from "nsh/test";
+import { expect, open, test } from "nsh/test";
 import {
   applyLayoutChange,
   applyScrollEnd,
@@ -551,8 +551,8 @@ test("asks before closing a restored query draft that differs from the saved fil
       center: {
         type: "tabs",
         id: 2,
-        panels: ["__objects__", tabId],
-        activeIndex: 1,
+        panels: [tabId],
+        activeIndex: 0,
       },
     },
     tabs: {
@@ -592,8 +592,8 @@ test("closes restored disconnected tab from EmptyState action button", async () 
       center: {
         type: "tabs",
         id: 2,
-        panels: ["__objects__", restoredTabId],
-        activeIndex: 1,
+        panels: [restoredTabId],
+        activeIndex: 0,
       },
     },
     tabs: {
@@ -630,7 +630,7 @@ test("restored disconnected tab stays interactive across startup window sizing",
         type: "split",
         id: 1,
         axis: "horizontal",
-        children: [{ type: "tabs", id: 2, panels: ["__objects__", restoredTabId], activeIndex: 1 }],
+        children: [{ type: "tabs", id: 2, panels: [restoredTabId], activeIndex: 0 }],
       },
     },
     tabs: {
@@ -1342,7 +1342,7 @@ test("detaches a query tab to a native window, reattaches it, and guards dirty d
         id: 1,
         axis: "horizontal",
         children: [
-          { type: "tabs", id: 2, panels: ["__objects__", tabId], activeIndex: 1 },
+          { type: "tabs", id: 2, panels: [tabId], activeIndex: 0 },
         ],
       },
       right: {
@@ -1363,7 +1363,6 @@ test("detaches a query tab to a native window, reattaches it, and guards dirty d
       },
     },
     activeTabId: tabId,
-    activeObjectCategory: "table",
   });
 
   const app = await openMainWorkspace({
@@ -1783,6 +1782,109 @@ test("Structure grid supports 11 columns, arrow-key navigation, dirty highlighti
     await app.waitFor("id:table-triggers-popover");
     await app.waitFor("id:triggers-popover-add-btn");
     await app.keyboard.press("escape");
+
+    // Switch to Index mode and verify spreadsheet-style grid matching Structure
+    await app.press("id:table-mode-index-btn");
+    await app.waitFor("id:indexes-grid");
+    await app.waitFor("index_name");
+    await app.waitFor("index_algorithm");
+    await app.waitFor("is_unique");
+    await app.waitFor("column_name");
+    await app.waitFor("id:index-row-0");
+    await app.press("id:table-add-index-btn");
+    await app.waitFor("id:index-row-1");
+  } finally {
+    nativeApi.disconnect(connId);
+    nativeApi.deleteConnection(connId);
+    try {
+      await unlink(dbPath);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+});
+
+test("single-clicking sidebar tables opens a replaceable italic preview tab until pinned by double-click", async () => {
+  const { unlink } = await import("fs/promises");
+  const dbPath = `/tmp/navidog-preview-tabs-${Date.now()}.sqlite`;
+  const connId = `preview-tabs-${Date.now()}`;
+  nativeApi.saveConnection({
+    id: connId,
+    name: "Preview Tab Test",
+    dialect: "sqlite",
+    groupId: null,
+    color: "green",
+    host: "",
+    port: 0,
+    username: "",
+    database: "main",
+    sqlitePath: dbPath,
+    savePassword: false,
+    connectTimeoutSecs: 10,
+    readTimeoutSecs: 30,
+    charset: null,
+    extraParams: {},
+    ssl: { enabled: false, mode: "disable", caCertPath: null, clientCertPath: null, clientKeyPath: null },
+    ssh: { enabled: false, host: "", port: 22, username: "", authMethod: "password", privateKeyPath: null, saveSecret: false },
+    notes: null,
+    aiPolicy: "full",
+    aiRules: null,
+    readOnly: false,
+    isProduction: false,
+    safeMode: "silent",
+    redis: { mode: "standalone", db: 0, sentinelMasterName: null, nodes: [], keySeparator: ":" },
+  });
+
+  const tabIdFor = (table: string) => `table:${connId}:main::${table}`;
+
+  try {
+    await nativeApi.connect(connId);
+    await nativeApi.executeSql(
+      connId,
+      "CREATE TABLE alpha (id INTEGER PRIMARY KEY); CREATE TABLE beta (id INTEGER PRIMARY KEY); CREATE TABLE gamma (id INTEGER PRIMARY KEY);",
+      "main",
+    );
+    nativeApi.disconnect(connId);
+
+    const app = await open("./App.tsx", { width: 1400, height: 860, platform: "macos" });
+    await app.waitUntil(() => app.windowIds().includes("connection-manager"));
+    await app.waitFor("Preview Tab Test");
+    await app.press(`id:conn-manager-row-${connId}`);
+    await app.press(`id:conn-manager-row-${connId}`);
+    await app.waitUntil(() => app.windowIds().includes("main"));
+    await app.waitFor("id:navigator");
+    await app.waitFor("alpha");
+
+    // Single-clicking alpha opens an unpinned italic preview tab
+    await app.press("alpha");
+    await app.waitFor(`id:dock-tab-${tabIdFor("alpha")}`);
+    expect(app.spanStyle(`id:dock-tab-${tabIdFor("alpha")} >> text:alpha`).italic).toBe(true);
+
+    // Single-clicking beta replaces the unpinned alpha preview tab
+    await app.press("beta");
+    await app.waitFor(`id:dock-tab-${tabIdFor("beta")}`);
+    expect(app.layout(`id:dock-tab-${tabIdFor("alpha")}`)).toBeNull();
+    expect(app.spanStyle(`id:dock-tab-${tabIdFor("beta")} >> text:beta`).italic).toBe(true);
+
+    // Double-clicking the tab title pins beta (removes italic)
+    await app.press(`id:dock-tab-title-${tabIdFor("beta")}`);
+    await app.press(`id:dock-tab-title-${tabIdFor("beta")}`);
+    await app.waitUntil(
+      () => app.spanStyle(`id:dock-tab-${tabIdFor("beta")} >> text:beta`).italic === false,
+    );
+
+    // Now single-clicking gamma opens a new preview tab alongside pinned beta
+    await app.press("gamma");
+    await app.waitFor(`id:dock-tab-${tabIdFor("gamma")}`);
+    expect(app.layout(`id:dock-tab-${tabIdFor("beta")}`)).not.toBeNull();
+    expect(app.spanStyle(`id:dock-tab-${tabIdFor("gamma")} >> text:gamma`).italic).toBe(true);
+
+    // Double-clicking gamma in the sidebar pins it too
+    await app.press("gamma");
+    await app.press("gamma");
+    await app.waitUntil(
+      () => app.spanStyle(`id:dock-tab-${tabIdFor("gamma")} >> text:gamma`).italic === false,
+    );
   } finally {
     nativeApi.disconnect(connId);
     nativeApi.deleteConnection(connId);

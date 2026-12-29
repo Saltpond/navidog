@@ -113,14 +113,15 @@ export function OpenConnectionPickerModal(props: { session: WorkspaceSession }) 
       open={props.session.openConnectionPickerOpen()}
       onClose={close}
       title={t("connection_manager.open_connection_title")}
-      size="md"
+      size="sm"
       footer={
         <View class="w-full flex-row items-center justify-between">
-          <Button label={t("common.cancel")} onPress={close} />
+          <Button variant="soft" label={t("common.cancel")} onPress={close} class="min-w-[68px]" />
           <View class="flex-row items-center gap-2">
             <Button
-              variant="outline"
+              variant="soft"
               label={t("connection_manager.new_ellipsis")}
+              class="min-w-[68px]"
               onPress={() => {
                 props.session.openConnectionPickerOpen.set(false);
                 openNewConnectionDialog();
@@ -130,6 +131,7 @@ export function OpenConnectionPickerModal(props: { session: WorkspaceSession }) 
               testID="open-connection-picker-confirm"
               variant="primary"
               label={t("common.open")}
+              class="min-w-[68px]"
               busy={busy()}
               disabled={!selectedId() || busy()}
               onPress={() => void handleOpen()}
@@ -140,13 +142,14 @@ export function OpenConnectionPickerModal(props: { session: WorkspaceSession }) 
     >
       <View class="gap-2.5">
         <SearchInput
+          autoFocus
           value={query()}
           onChange={setQuery}
           onSubmit={() => void handleOpen()}
           placeholder={t("connection_manager.open_connection_search")}
           accessibilityLabel={t("connection_manager.open_connection_search")}
         />
-        <Scroll class="h-[260px]" contentClass="gap-1">
+        <Scroll class="h-[280px]" contentClass="gap-1">
           <If
             when={filtered().length > 0}
             else={
@@ -291,15 +294,16 @@ export function OpenDatabasePickerModal(props: { session: WorkspaceSession }) {
       open={props.session.openDatabasePickerOpen()}
       onClose={close}
       title={t("connection_manager.open_database_title")}
-      size="md"
+      size="sm"
       footer={
         <View class="w-full flex-row items-center justify-between">
-          <Button label={t("common.cancel")} onPress={close} />
+          <Button variant="soft" label={t("common.cancel")} onPress={close} class="min-w-[68px]" />
           <View class="flex-row items-center gap-2">
             <If when={canCreateDb()}>
               <Button
-                variant="outline"
+                variant="soft"
                 label={t("connection_manager.new_ellipsis")}
+                class="min-w-[68px]"
                 onPress={() => {
                   const cid = props.session.activeConnectionId();
                   props.session.openDatabasePickerOpen.set(false);
@@ -311,6 +315,7 @@ export function OpenDatabasePickerModal(props: { session: WorkspaceSession }) {
               testID="open-database-picker-confirm"
               variant="primary"
               label={t("common.open")}
+              class="min-w-[68px]"
               busy={busy()}
               disabled={!selectedDb() || busy()}
               onPress={() => void handleOpen()}
@@ -321,13 +326,14 @@ export function OpenDatabasePickerModal(props: { session: WorkspaceSession }) {
     >
       <View class="gap-2.5">
         <SearchInput
+          autoFocus
           value={query()}
           onChange={setQuery}
           onSubmit={() => void handleOpen()}
           placeholder={t("connection_manager.open_database_search")}
           accessibilityLabel={t("connection_manager.open_database_search")}
         />
-        <Scroll class="h-[260px]" contentClass="gap-0.5">
+        <Scroll class="h-[280px]" contentClass="gap-0.5">
           <If when={isLoading()}>
             <View class="items-center justify-center py-6">
               <Spinner size={14} tone="primary" />

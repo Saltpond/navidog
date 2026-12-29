@@ -410,6 +410,8 @@ export interface IndexFieldDiff {
   columns: boolean;
   unique: boolean;
   method: boolean;
+  includeColumns: boolean;
+  predicate: boolean;
 }
 
 export function diffIndexFields(
@@ -417,7 +419,15 @@ export function diffIndexFields(
   orig: IndexInfo | null | undefined,
 ): IndexFieldDiff {
   if (!orig) {
-    return { isNew: true, name: false, columns: false, unique: false, method: false };
+    return {
+      isNew: true,
+      name: false,
+      columns: false,
+      unique: false,
+      method: false,
+      includeColumns: false,
+      predicate: false,
+    };
   }
   return {
     isNew: false,
@@ -425,6 +435,9 @@ export function diffIndexFields(
     columns: ix.columns.join(",") !== orig.columns.join(","),
     unique: ix.unique !== orig.unique,
     method: normStr(ix.method).toLowerCase() !== normStr(orig.method).toLowerCase(),
+    includeColumns:
+      (ix.includeColumns ?? []).join(",") !== (orig.includeColumns ?? []).join(","),
+    predicate: normStr(ix.predicate) !== normStr(orig.predicate),
   };
 }
 

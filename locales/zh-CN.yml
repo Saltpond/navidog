@@ -6,7 +6,6 @@ app:
   connecting: 正在连接…
   running: 正在执行查询…
   saving: 正在保存更改…
-  objects_tab: 对象
   no_connection: 未选择连接
   welcome_title: 欢迎使用 Navidog
   welcome_subtitle: 连接到 MySQL、PostgreSQL、SQLite 或 Redis，高效浏览数据、编辑记录与执行查询命令。
@@ -27,6 +26,7 @@ menu:
   new_table: 新建表…
   refresh: 刷新
   close_tab: 关闭标签页
+  keep_tab_open: 固定标签页
   close_other_tabs: 关闭其他标签页
   close_all_tabs: 关闭全部标签页
   duplicate_tab: 复制标签页

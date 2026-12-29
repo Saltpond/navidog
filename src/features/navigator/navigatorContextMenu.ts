@@ -21,7 +21,6 @@ import {
   openDesignerTab,
   openEditConnectionDialog,
   openMaintenanceTab,
-  openObjectListTab,
   openQueryTabForConnection,
   openRedisBrowserTab,
   openRedisConsoleTab,
@@ -281,7 +280,6 @@ export function showNavigatorContextMenu(
     }
     showContextMenu(
       [
-        { label: t("app.objects_tab"), onSelect: () => openObjectListTab(cid, db, sc, "table") },
         {
           label: t("menu.new_query"),
           onSelect: () =>
@@ -317,7 +315,6 @@ export function showNavigatorContextMenu(
     const kind = meta.kind;
     showContextMenu(
       [
-        { label: t("app.objects_tab"), onSelect: () => openObjectListTab(cid, db, sc, kind) },
         { label: t("common.add"), onSelect: () => openDesignerTab(cid, kind, null, db, sc) },
         { type: "separator" },
         { label: t("common.refresh"), onSelect: () => void refreshAllObjects(cid, db, sc) },

@@ -131,7 +131,7 @@ export function TableDdlPopover(props: TableDdlPopoverProps) {
         <Button
           testID="table-ddl-btn"
           size="xs"
-          variant={props.open ? "primary" : "secondary"}
+          variant={props.open ? "primary" : "soft"}
           label={t("grid.mode_ddl")}
           onPress={() => {}}
         />
@@ -289,7 +289,7 @@ export function TableTriggersPopover(props: TableTriggersPopoverProps) {
         <Button
           testID="table-triggers-btn"
           size="xs"
-          variant={props.open ? "primary" : "secondary"}
+          variant={props.open ? "primary" : "soft"}
           label={
             props.triggers.length > 0
               ? `${t("grid.mode_triggers")} (${props.triggers.length})`

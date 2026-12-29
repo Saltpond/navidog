@@ -67,33 +67,43 @@ export function TableBottomBar(props: TableBottomBarProps) {
   };
 
   return (
-    <View class="h-9 min-w-0 flex-row items-center justify-between gap-2 overflow-hidden border-t border-hairline bg-surface-subtle/90 px-2.5">
+    <View class="h-9 min-w-0 flex-row items-center justify-between gap-2 overflow-hidden border-t border-hairline bg-background px-2.5">
       {/* Left: [Data | Structure | Index] + linked + action & contextual sub-view buttons */}
       <View class="shrink-0 flex-row items-center gap-1.5">
         <If when={!props.isView}>
           <View
             testID="table-view-mode-switch"
-            class="flex-row items-center rounded-md border border-border/70 bg-secondary/70 p-0.5"
+            class="flex-row items-center rounded-[6px] bg-foreground/[0.06] p-0.5"
+            style={{ borderCurve: "continuous" }}
           >
             <Button
               testID="table-mode-data-btn"
               size="xs"
               variant={isData() ? "primary" : "ghost"}
               label={t("grid.mode_data")}
+              class="h-[22px] rounded-[5px] px-2.5"
               onPress={() => props.onViewModeChange("data")}
+            />
+            <View
+              class={`h-3 w-px ${!isData() && !isStructure() ? "bg-border/70" : "bg-transparent"}`}
             />
             <Button
               testID="table-mode-structure-btn"
               size="xs"
               variant={isStructure() ? "primary" : "ghost"}
               label={t("grid.mode_structure")}
+              class="h-[22px] rounded-[5px] px-2.5"
               onPress={() => props.onViewModeChange("structure")}
+            />
+            <View
+              class={`h-3 w-px ${!isStructure() && !isIndex() ? "bg-border/70" : "bg-transparent"}`}
             />
             <Button
               testID="table-mode-index-btn"
               size="xs"
               variant={isIndex() ? "primary" : "ghost"}
               label={t("grid.mode_index")}
+              class="h-[22px] rounded-[5px] px-2.5"
               onPress={() => props.onViewModeChange("index")}
             />
           </View>
@@ -104,7 +114,7 @@ export function TableBottomBar(props: TableBottomBarProps) {
           <Button
             testID="table-add-row-btn"
             size="xs"
-            variant="secondary"
+            variant="soft"
             icon="plus"
             label={t("grid.add_row_short")}
             onPress={props.onAddRow}
@@ -117,7 +127,7 @@ export function TableBottomBar(props: TableBottomBarProps) {
             <Button
               testID="table-add-column-btn"
               size="xs"
-              variant="secondary"
+              variant="soft"
               icon="plus"
               label={t("grid.add_column_short")}
               onPress={props.onAddColumn}
@@ -133,7 +143,7 @@ export function TableBottomBar(props: TableBottomBarProps) {
             <Button
               testID="table-add-index-btn"
               size="xs"
-              variant="secondary"
+              variant="soft"
               icon="plus"
               label={t("grid.add_index_short")}
               onPress={() => {
@@ -145,7 +155,7 @@ export function TableBottomBar(props: TableBottomBarProps) {
           <Button
             testID="table-checks-btn"
             size="xs"
-            variant={props.indexSubMode === "checks" ? "primary" : "secondary"}
+            variant={props.indexSubMode === "checks" ? "primary" : "soft"}
             label={t("grid.mode_checks")}
             onPress={() =>
               props.onIndexSubModeChange(
@@ -172,7 +182,7 @@ export function TableBottomBar(props: TableBottomBarProps) {
           <Button
             testID="table-filter-toggle-btn"
             size="xs"
-            variant={props.filterOpen || props.appliedFilterCount > 0 ? "primary" : "secondary"}
+            variant={props.filterOpen || props.appliedFilterCount > 0 ? "primary" : "soft"}
             icon="filter"
             label={
               props.appliedFilterCount > 0

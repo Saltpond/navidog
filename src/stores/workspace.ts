@@ -40,7 +40,6 @@ export function closeConnectionManager(): void {
 }
 
 export type WorkspaceTabKind =
-  | "objects"
   | "table"
   | "query"
   | "table-designer"
@@ -70,6 +69,8 @@ export interface WorkspaceTab {
   objectName?: string;
   objectKind?: ObjectCategoryKind;
   dirty?: boolean;
+  /** Unpinned VS Code-style preview tab (italic title; replaced by next preview open). */
+  preview?: boolean;
   /** Saved `.sql` file name under `profiles/<conn>/<db>[/<schema>]/<name>.sql` for query tabs. */
   savedQueryName?: string | null;
   /** SQL last written to that file. The draft in `initialSql` can diverge while the tab is dirty. */
@@ -117,8 +118,6 @@ export interface StatusInfo {
 export const NAVIGATOR_PANEL_ID = "__navigator__";
 export const INSPECTOR_PANEL_ID = "__inspector__";
 export const AI_PANEL_ID = "__ai__";
-/** Pinned Navicat-style Objects home tab in the center workspace. */
-export const OBJECTS_HOME_TAB_ID = "__objects__";
 
 export const DOCK_UTILITY_PANEL_IDS = new Set<string>([
   NAVIGATOR_PANEL_ID,
@@ -219,7 +218,6 @@ export function resolveActiveParentWindowId(explicitParent?: string): string {
   if (settingsOpen()) return "settings";
   return "main";
 }
-export const activeObjectCategory = signal<ObjectCategoryKind>("table");
 export const inspectorTarget = signal<InspectorTarget | null>(null);
 export const statusInfo = signal<StatusInfo>({});
 
@@ -252,7 +250,6 @@ interface PersistedWorkspace {
   tabs: Record<string, WorkspaceTab>;
   detachedTabIds?: string[];
   activeTabId: string | null;
-  activeObjectCategory: ObjectCategoryKind;
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -268,7 +265,6 @@ export function scheduleWorkspacePersist(): void {
       tabs: tabsById(),
       detachedTabIds: detachedWindows().map((w) => w.tabId),
       activeTabId: activeTabId(),
-      activeObjectCategory: activeObjectCategory(),
     };
     void Storage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(payload));
   }, 200);
@@ -347,6 +343,31 @@ function focusExistingPanel(node: DockNode, panelId: string): { node: DockNode; 
   return { node: { ...node, children }, found };
 }
 
+function replacePanelInNode(
+  node: DockNode,
+  oldPanelId: string,
+  newPanelId: string,
+  activate = true,
+): { node: DockNode; replaced: boolean } {
+  if (node.type === "tabs") {
+    const idx = node.panels.indexOf(oldPanelId);
+    if (idx < 0) return { node, replaced: false };
+    const panels = node.panels.map((id, i) => (i === idx ? newPanelId : id));
+    return {
+      node: { ...node, panels, activeIndex: activate ? idx : (node.activeIndex ?? 0) },
+      replaced: true,
+    };
+  }
+  let replaced = false;
+  const children = node.children.map((child) => {
+    if (replaced) return child;
+    const res = replacePanelInNode(child, oldPanelId, newPanelId, activate);
+    if (res.replaced) replaced = true;
+    return res.node;
+  });
+  return { node: { ...node, children }, replaced };
+}
+
 function removePanelFromNode(node: DockNode, panelId: string): DockNode {
   if (node.type === "tabs") {
     const idx = node.panels.indexOf(panelId);
@@ -365,26 +386,6 @@ function removePanelFromNode(node: DockNode, panelId: string): DockNode {
     return { ...rest, children };
   }
   return { ...node, children };
-}
-
-function ensureObjectsTabInCenter(node: DockNode): DockNode {
-  const existing = collectPanelIds(node);
-  if (existing.includes(OBJECTS_HOME_TAB_ID)) return node;
-  if (node.type === "tabs") {
-    return { ...node, panels: [OBJECTS_HOME_TAB_ID, ...node.panels], activeIndex: 0 };
-  }
-  if (node.children.length === 0) {
-    return {
-      ...node,
-      children: [{ type: "tabs", id: 2, panels: [OBJECTS_HOME_TAB_ID], activeIndex: 0 }],
-    };
-  }
-  return {
-    ...node,
-    children: node.children.map((child, idx) =>
-      idx === 0 ? ensureObjectsTabInCenter(child) : child,
-    ),
-  };
 }
 
 function findTabsNodeContaining(node: DockNode, panelId: string): Extract<DockNode, { type: "tabs" }> | null {
@@ -541,7 +542,13 @@ export async function hydrateWorkspace(): Promise<void> {
     const restoredTabs: Record<string, WorkspaceTab> = {};
     if (parsed.tabs && typeof parsed.tabs === "object") {
       for (const [id, tab] of Object.entries(parsed.tabs)) {
-        if (tab && typeof tab === "object" && typeof tab.id === "string" && typeof tab.kind === "string") {
+        if (
+          tab &&
+          typeof tab === "object" &&
+          typeof tab.id === "string" &&
+          typeof tab.kind === "string" &&
+          (tab.kind as string) !== "objects"
+        ) {
           restoredTabs[id] = restoredTab(tab);
         }
       }
@@ -568,14 +575,13 @@ export async function hydrateWorkspace(): Promise<void> {
         }
       }
       // Keep the dock's activeIndex consistent with the restored activeTabId.
-      const focused = focusExistingPanel(sanitized.center, restoredActiveId);
-      if (focused.found) {
-        sanitized = { ...sanitized, center: focused.node };
+      if (restoredActiveId) {
+        const focused = focusExistingPanel(sanitized.center, restoredActiveId);
+        if (focused.found) {
+          sanitized = { ...sanitized, center: focused.node };
+        }
       }
       dockLayout.set(sanitized);
-    }
-    if (parsed.activeObjectCategory) {
-      activeObjectCategory.set(parsed.activeObjectCategory);
     }
     activeTabId.set(restoredActiveId);
   } catch {
@@ -606,28 +612,66 @@ export function isWorkspaceTabVisible(tabId: string): boolean {
   return isPanelActiveInNode(dockLayout().center, tabId);
 }
 
-/** Focuses the pinned Navicat-style Objects home tab and optionally switches its category. */
-export function focusObjectsTab(category?: ObjectCategoryKind): void {
-  if (category) activeObjectCategory.set(category);
-  dockLayout.update((layout) => {
-    const withObjects = ensureObjectsTabInCenter(layout.center);
-    const focused = focusExistingPanel(withObjects, OBJECTS_HOME_TAB_ID);
-    return { ...layout, center: focused.node };
-  });
-  activeTabId.set(OBJECTS_HOME_TAB_ID);
-  scheduleWorkspacePersist();
+/** Promotes an unpinned preview tab to a fixed tab. */
+export function pinWorkspaceTab(tabId: string): void {
+  const existing = tabsById()[tabId];
+  if (!existing || !existing.preview) return;
+  updateWorkspaceTab(tabId, { preview: false });
+}
+
+function findCleanPreviewPanelId(
+  center: DockNode,
+  tabs: Record<string, WorkspaceTab>,
+  excludeId?: string,
+): string | null {
+  for (const id of collectPanelIds(center)) {
+    if (id === excludeId || isDockUtilityPanel(id) || isTabDetached(id)) continue;
+    const existing = tabs[id];
+    if (existing?.preview && !existing.dirty) return id;
+  }
+  return null;
 }
 
 /** Opens a workspace tab (focuses its dock tab or detached window if it already exists). */
 export function openWorkspaceTab(tab: WorkspaceTab): void {
-  tabsById.update((map) => ({ ...map, [tab.id]: tab }));
+  const existing = tabsById()[tab.id];
+  const nextTab: WorkspaceTab = existing
+    ? { ...existing, ...tab, preview: existing.preview ? Boolean(tab.preview) : false }
+    : { ...tab, preview: Boolean(tab.preview) };
+
   const detached = detachedWindows().find((w) => w.tabId === tab.id);
   if (detached) {
+    tabsById.update((map) => ({ ...map, [tab.id]: { ...nextTab, preview: false } }));
     activeTabId.set(tab.id);
     raiseOpenWindow(detached.windowId);
     scheduleWorkspacePersist();
     return;
   }
+
+  const previewToReplace =
+    !existing && nextTab.preview
+      ? findCleanPreviewPanelId(dockLayout().center, tabsById(), tab.id)
+      : null;
+
+  if (previewToReplace) {
+    withForcedTabClose(previewToReplace, () => {
+      tabsById.update((map) => {
+        const next = { ...map, [tab.id]: nextTab };
+        delete next[previewToReplace];
+        return next;
+      });
+      dockLayout.update((layout) => {
+        const replaced = replacePanelInNode(layout.center, previewToReplace, tab.id, true);
+        if (replaced.replaced) return { ...layout, center: replaced.node };
+        return { ...layout, center: insertPanelIntoNode(layout.center, tab.id, true).node };
+      });
+    });
+    activeTabId.set(tab.id);
+    scheduleWorkspacePersist();
+    return;
+  }
+
+  tabsById.update((map) => ({ ...map, [tab.id]: nextTab }));
   dockLayout.update((layout) => {
     const focused = focusExistingPanel(layout.center, tab.id);
     if (focused.found) {
@@ -650,7 +694,7 @@ function makeDetachedWindowId(tabId: string): string {
 
 /** Checks whether `tabId` can currently be detached into a new window. */
 export function canDetachTab(tabId: string): { ok: boolean; reason?: "limit" | "dirty" } {
-  if (tabId === OBJECTS_HOME_TAB_ID || isDockUtilityPanel(tabId)) {
+  if (isDockUtilityPanel(tabId)) {
     return { ok: false };
   }
   const tab = tabsById()[tabId];
@@ -694,6 +738,7 @@ export function detachWorkspaceTab(tabId: string, screenPoint?: Point | null): b
   }
 
   flushQueryDraftForTab(tabId);
+  pinWorkspaceTab(tabId);
 
   const windowId = makeDetachedWindowId(tabId);
   // Register as detached BEFORE updating dockLayout so any synchronous onPanelRemove ignores it.
@@ -706,7 +751,7 @@ export function detachWorkspaceTab(tabId: string, screenPoint?: Point | null): b
   withForcedTabClose(tabId, () => {
     dockLayout.update((layout) => ({
       ...layout,
-      center: ensureObjectsTabInCenter(removePanelFromNode(layout.center, tabId)),
+      center: removePanelFromNode(layout.center, tabId),
       left: layout.left ? { ...layout.left, layout: removePanelFromNode(layout.left.layout, tabId) } : null,
       right: layout.right ? { ...layout.right, layout: removePanelFromNode(layout.right.layout, tabId) } : null,
       bottom: layout.bottom ? { ...layout.bottom, layout: removePanelFromNode(layout.bottom.layout, tabId) } : null,
@@ -753,14 +798,15 @@ export function updateWorkspaceTab(tabId: string, patch: Partial<WorkspaceTab>):
   tabsById.update((map) => {
     const existing = map[tabId];
     if (!existing) return map;
-    for (const key of Object.keys(patch) as Array<keyof WorkspaceTab>) {
-      if (existing[key] !== patch[key]) {
+    const effectivePatch = patch.dirty && existing.preview ? { ...patch, preview: false } : patch;
+    for (const key of Object.keys(effectivePatch) as Array<keyof WorkspaceTab>) {
+      if (existing[key] !== effectivePatch[key]) {
         changed = true;
         break;
       }
     }
     if (!changed) return map;
-    return { ...map, [tabId]: { ...existing, ...patch } };
+    return { ...map, [tabId]: { ...existing, ...effectivePatch } };
   });
   if (changed) scheduleWorkspacePersist();
 }
@@ -827,10 +873,6 @@ function queueDirtyTabClose(
 }
 
 function focusWorkspacePanel(focusId: string): void {
-  if (focusId === OBJECTS_HOME_TAB_ID) {
-    focusObjectsTab();
-    return;
-  }
   const focused = focusExistingPanel(dockLayout().center, focusId);
   if (!focused.found) return;
   dockLayout.update((layout) => ({
@@ -842,9 +884,7 @@ function focusWorkspacePanel(focusId: string): void {
 }
 
 function documentTabIds(): string[] {
-  return collectPanelIds(dockLayout().center).filter(
-    (id) => id !== OBJECTS_HOME_TAB_ID && !isDockUtilityPanel(id),
-  );
+  return collectPanelIds(dockLayout().center).filter((id) => !isDockUtilityPanel(id));
 }
 
 /** Closes clean tabs now. Dirty ones stay open until `confirmPendingTabClose`. */
@@ -865,7 +905,7 @@ function promptOrClose(ids: string[], focusId?: string): void {
 
 /** User close. A dirty tab stays open until the discard prompt is confirmed. */
 export function requestCloseWorkspaceTab(tabId: string): void {
-  if (tabId === OBJECTS_HOME_TAB_ID || isDockUtilityPanel(tabId)) return;
+  if (isDockUtilityPanel(tabId)) return;
   if (!tabsById()[tabId]) {
     closeWorkspaceTab(tabId);
     return;
@@ -887,7 +927,7 @@ export function cancelPendingTabClose(): void {
 
 /** Dock removed a panel. A dirty tab the user did not confirm is kept and prompted. */
 export function handleWorkspacePanelRemoved(panelId: string): void {
-  if (panelId === OBJECTS_HOME_TAB_ID || isDockUtilityPanel(panelId)) return;
+  if (isDockUtilityPanel(panelId)) return;
   if (isTabDetached(panelId)) return;
   const tab = tabsById()[panelId];
   if (tab?.dirty && !isTabCloseForced(panelId)) {
@@ -898,7 +938,7 @@ export function handleWorkspacePanelRemoved(panelId: string): void {
 }
 
 export function closeWorkspaceTab(tabId: string): void {
-  if (tabId === OBJECTS_HOME_TAB_ID || isDockUtilityPanel(tabId)) return;
+  if (isDockUtilityPanel(tabId)) return;
   withForcedTabClose(tabId, () => {
     const closingWindow = detachedWindows().find((w) => w.tabId === tabId);
     detachedWindows.update((list) =>
@@ -909,7 +949,7 @@ export function closeWorkspaceTab(tabId: string): void {
     }
     dockLayout.update((layout) => ({
       ...layout,
-      center: ensureObjectsTabInCenter(removePanelFromNode(layout.center, tabId)),
+      center: removePanelFromNode(layout.center, tabId),
       left: layout.left ? { ...layout.left, layout: removePanelFromNode(layout.left.layout, tabId) } : null,
       right: layout.right ? { ...layout.right, layout: removePanelFromNode(layout.right.layout, tabId) } : null,
       bottom: layout.bottom ? { ...layout.bottom, layout: removePanelFromNode(layout.bottom.layout, tabId) } : null,
@@ -945,6 +985,7 @@ export function duplicateWorkspaceTab(tabId: string): void {
   openWorkspaceTab({
     ...src,
     id: `${src.kind}:${Date.now()}`,
+    preview: false,
     // Table and designer dirtiness lives in the view, which the copy does not share.
     dirty: src.kind === "query" ? src.dirty : false,
   });
