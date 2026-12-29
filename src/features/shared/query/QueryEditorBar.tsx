@@ -79,8 +79,10 @@ const PILL_DIVIDER_CLS = "h-3.5 w-px bg-border/80";
 export function QueryEditorBar(props: QueryEditorBarProps) {
   const beautifyShortcut = () => shortcutLabel("mod+i");
   const uglifyShortcut = () => shortcutLabel("mod+shift+i");
-  const runCurrentShortcut = () => shortcutLabel("mod+enter");
-  const runAllShortcut = () => shortcutLabel("mod+shift+enter");
+  const runCurrentShortcut = () =>
+    props.defaultRunMode === "all" ? shortcutLabel("mod+shift+enter") : shortcutLabel("mod+enter");
+  const runAllShortcut = () =>
+    props.defaultRunMode === "all" ? shortcutLabel("mod+enter") : shortcutLabel("mod+shift+enter");
   const saveAsShortcut = () => shortcutLabel("mod+shift+s");
 
   const rowLimitLabel = () =>

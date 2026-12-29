@@ -1,14 +1,15 @@
 import { Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { t } from "nsh/i18n";
-import { Button, Icon, IconButton, Select, TextInput } from "../../../components";
+import { Button, Checkbox, IconButton, Select, TextInput } from "../../../components";
 import type { ResultColumn } from "../../../lib/native";
 import type { ResultSearchMode } from "./querySqlHelpers";
 
 export interface QueryResultSearchBarProps {
   columns: ResultColumn[];
-  selectedColumn: string;
-  onChangeColumn: (col: string) => void;
+  /** `null` searches across all columns; otherwise matches the exact column name. */
+  selectedColumn: string | null;
+  onChangeColumn: (col: string | null) => void;
   mode: ResultSearchMode;
   onChangeMode: (mode: ResultSearchMode) => void;
   query: string;
@@ -27,14 +28,20 @@ export interface QueryResultSearchBarProps {
   onDone: () => void;
 }
 
-const ANY_COLUMN_VALUE = "__any__";
+const ANY_COLUMN_SENTINEL = "any";
+const COL_VALUE_PREFIX = "col:";
 
 /** TablePlus-aligned inline Search & Replace bar shown above query results when Search is toggled. */
 export function QueryResultSearchBar(props: QueryResultSearchBarProps) {
   const columnOptions = () => [
-    { value: ANY_COLUMN_VALUE, label: t("query.search_any_column") },
-    ...props.columns.map((col) => ({ value: col.name, label: col.name })),
+    { value: ANY_COLUMN_SENTINEL, label: t("query.search_any_column") },
+    ...props.columns.map((col) => ({ value: `${COL_VALUE_PREFIX}${col.name}`, label: col.name })),
   ];
+
+  const encodedColumnValue = () =>
+    props.selectedColumn === null
+      ? ANY_COLUMN_SENTINEL
+      : `${COL_VALUE_PREFIX}${props.selectedColumn}`;
 
   const modeOptions = () => [
     { value: "contains", label: t("query.search_contains") },
@@ -52,10 +59,16 @@ export function QueryResultSearchBar(props: QueryResultSearchBarProps) {
       <View class="flex-row items-center gap-1.5">
         <Select
           size="xs"
-          value={props.selectedColumn}
+          value={encodedColumnValue()}
           options={columnOptions()}
           class="w-32 shrink-0"
-          onChange={(val) => props.onChangeColumn(val ?? ANY_COLUMN_VALUE)}
+          onChange={(val) => {
+            if (!val || val === ANY_COLUMN_SENTINEL) {
+              props.onChangeColumn(null);
+            } else if (val.startsWith(COL_VALUE_PREFIX)) {
+              props.onChangeColumn(val.slice(COL_VALUE_PREFIX.length));
+            }
+          }}
           accessibilityLabel={t("query.search_any_column")}
         />
         <Select
@@ -90,14 +103,14 @@ export function QueryResultSearchBar(props: QueryResultSearchBarProps) {
               icon="chevron-up"
               size="xs"
               disabled={props.matchCount === 0}
-              accessibilityLabel="Previous match"
+              accessibilityLabel={t("query.search_prev_match")}
               onPress={props.onPrevMatch}
             />
             <IconButton
               icon="chevron-down"
               size="xs"
               disabled={props.matchCount === 0}
-              accessibilityLabel="Next match"
+              accessibilityLabel={t("query.search_next_match")}
               onPress={props.onNextMatch}
             />
           </If>
@@ -114,24 +127,14 @@ export function QueryResultSearchBar(props: QueryResultSearchBarProps) {
 
       {/* Row 2: Match Case | Replace input | Replace / All */}
       <View class="flex-row items-center gap-1.5">
-        <BaseButton
-          testID="query-result-match-case"
-          class="h-6 w-32 shrink-0 flex-row items-center gap-1.5 rounded-[5px] px-1 hover:bg-foreground/[0.05]"
-          onPress={props.onToggleMatchCase}
-        >
-          <View
-            class={`size-3.5 items-center justify-center rounded-[3.5px] border ${
-              props.matchCase
-                ? "border-primary bg-primary"
-                : "border-input bg-card"
-            }`}
-          >
-            <If when={props.matchCase}>
-              <Icon name="check" size={10} tone="primary-foreground" />
-            </If>
-          </View>
-          <Text class="text-xs text-foreground">{t("query.search_match_case")}</Text>
-        </BaseButton>
+        <View class="h-6 w-32 shrink-0 justify-center px-1">
+          <Checkbox
+            testID="query-result-match-case"
+            checked={props.matchCase}
+            label={t("query.search_match_case")}
+            onChange={() => props.onToggleMatchCase()}
+          />
+        </View>
         <View class="w-28 shrink-0" />
         <TextInput
           testID="query-result-replace-input"

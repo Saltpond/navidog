@@ -585,6 +585,8 @@ query:
   search_placeholder: Search
   search_done: Done
   search_match_case: Match Case
+  search_prev_match: Previous Match
+  search_next_match: Next Match
   search_replace: Replace
   search_replace_all: All
   save_query: Save Query

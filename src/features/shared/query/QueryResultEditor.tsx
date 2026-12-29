@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import {
   Button,
@@ -12,7 +12,8 @@ import {
   type Dialect,
   type QueryResultSet,
 } from "../../../lib/native";
-import { getConnectionById } from "../../../stores/connections";
+import { beginConnectionActivity, getConnectionById } from "../../../stores/connections";
+import { guardWriteAction } from "../../../stores/safeMode";
 import { QueryResultSearchBar } from "./QueryResultSearchBar";
 import {
   matchesResultSearch,
@@ -42,10 +43,8 @@ export interface QueryResultEditorProps {
   searchOpen: boolean;
   onCloseSearch: () => void;
   onApplied: (statement: string) => Promise<void>;
-  onEditBridgeChange?: (bridge: QueryResultEditBridge) => void;
+  onEditBridgeChange?: (bridge: QueryResultEditBridge | null) => void;
 }
-
-const MAX_SEARCH_SCAN_ROWS = 5000;
 
 /**
  * Editable DataGrid for single-table SELECT query results backed directly by the
@@ -62,7 +61,7 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
   const previewSqlLines = signal<string[]>([]);
 
   // Inline result search / replace state
-  const searchColumn = signal("__any__");
+  const searchColumn = signal<string | null>(null);
   const searchMode = signal<ResultSearchMode>("contains");
   const searchQuery = signal("");
   const searchMatchCase = signal(false);
@@ -93,7 +92,7 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
     }
     selectedRows.set([]);
     errorMsg.set(null);
-    searchColumn.set("__any__");
+    searchColumn.set(null);
     activeMatchIdx.set(0);
   });
 
@@ -112,13 +111,13 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
     if (!q || dsId == null) return [];
     void datasetRev();
     const cols = props.result.columns;
-    const total = Math.min(rowCount(), MAX_SEARCH_SCAN_ROWS);
+    const total = rowCount();
     const targetColName = searchColumn();
     const mode = searchMode();
     const matchCase = searchMatchCase();
     const colIndices: number[] = [];
     for (let c = 0; c < cols.length; c++) {
-      if (targetColName === "__any__" || cols[c]?.name === targetColName) {
+      if (targetColName === null || cols[c]?.name === targetColName) {
         colIndices.push(c);
       }
     }
@@ -250,8 +249,27 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
     const table = editableTable();
     const dsId = props.result.datasetId;
     if (!table || !props.connectionId || dsId == null || pendingChangeCount() === 0) return;
+    let previewStmts: string[] = [];
+    try {
+      previewStmts = nativeApi.previewDatasetChanges(dsId, props.dialect, previewSchema(), table);
+    } catch {
+      // Proceed to Safe Mode with empty preview if preview generation fails.
+    }
+    const allowed = await guardWriteAction({
+      connection: getConnectionById(props.connectionId),
+      actionLabel: t("safe_mode.action_table_edits", {
+        count: pendingChangeCount(),
+        table,
+      }),
+      sqlStatements: previewStmts,
+      riskLevel: "dml-write",
+      onBlocked: (msg) => errorMsg.set(msg),
+    });
+    if (!allowed) return;
+
     applying.set(true);
     errorMsg.set(null);
+    const finishActivity = beginConnectionActivity(props.connectionId);
     try {
       await nativeApi.applyDatasetChanges(
         props.connectionId,
@@ -269,6 +287,7 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
     } catch (err) {
       errorMsg.set(err instanceof Error ? err.message : String(err));
     } finally {
+      finishActivity();
       applying.set(false);
     }
   };
@@ -288,6 +307,10 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
     });
   });
 
+  cleanup(() => {
+    props.onEditBridgeChange?.(null);
+  });
+
   return (
     <View class="flex-1 bg-background">
       <If when={props.searchOpen}>
@@ -296,22 +319,22 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
           selectedColumn={searchColumn()}
           onChangeColumn={(col) => {
             searchColumn.set(col);
-            activeMatchIdx.set(0);
+            jumpToMatch(0);
           }}
           mode={searchMode()}
           onChangeMode={(mode) => {
             searchMode.set(mode);
-            activeMatchIdx.set(0);
+            jumpToMatch(0);
           }}
           query={searchQuery()}
           onChangeQuery={(val) => {
             searchQuery.set(val);
-            activeMatchIdx.set(0);
+            jumpToMatch(0);
           }}
           matchCase={searchMatchCase()}
           onToggleMatchCase={() => {
             searchMatchCase.update((v) => !v);
-            activeMatchIdx.set(0);
+            jumpToMatch(0);
           }}
           replaceText={replaceText()}
           onChangeReplaceText={(val) => replaceText.set(val)}

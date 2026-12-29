@@ -75,40 +75,133 @@ interface SimpleToken {
   end: number;
 }
 
-function scanSqlTokens(sql: string): SimpleToken[] {
+const COMPOUND_OPERATORS = [
+  "->>",
+  "#>>",
+  "!~*",
+  "<=>",
+  "<>",
+  "!=",
+  "<=",
+  ">=",
+  "||",
+  "::",
+  "->",
+  "#>",
+  "@>",
+  "<@",
+  "?&",
+  "?|",
+  ":=",
+  "&&",
+  "<<",
+  ">>",
+  "^@",
+  "~*",
+  "!~",
+] as const;
+
+function matchDollarQuoteTag(sql: string, idx: number): string | null {
+  if (sql[idx] !== "$") return null;
+  let end = idx + 1;
+  while (end < sql.length && /[A-Za-z0-9_]/.test(sql[end]!)) end++;
+  if (end < sql.length && sql[end] === "$") {
+    return sql.slice(idx, end + 1);
+  }
+  return null;
+}
+
+function scanSqlTokens(sql: string, dialect: Dialect = "postgres"): SimpleToken[] {
+  const isMysqlFamily = dialect === "mysql" || dialect === "mariadb";
+  const isPostgres = dialect === "postgres";
   const tokens: SimpleToken[] = [];
   let idx = 0;
   const len = sql.length;
+
   while (idx < len) {
     const ch = sql[idx]!;
     const next = sql[idx + 1] ?? "";
+
     if (/\s/.test(ch)) {
       const start = idx;
       while (idx < len && /\s/.test(sql[idx]!)) idx++;
       tokens.push({ kind: "ws", text: sql.slice(start, idx), start, end: idx });
       continue;
     }
-    if ((ch === "-" && next === "-") || ch === "#") {
+
+    // Line comments: `--` in all SQL dialects; `#` only in MySQL/MariaDB.
+    if ((ch === "-" && next === "-") || (isMysqlFamily && ch === "#")) {
       const start = idx;
       const nl = sql.indexOf("\n", idx);
       idx = nl === -1 ? len : nl + 1;
       tokens.push({ kind: "comment", text: sql.slice(start, idx), start, end: idx });
       continue;
     }
+
+    // Block comments (supporting nesting in PostgreSQL).
     if (ch === "/" && next === "*") {
       const start = idx;
       idx += 2;
-      while (idx < len && !(sql[idx] === "*" && sql[idx + 1] === "/")) idx++;
-      if (idx < len) idx += 2;
+      let depth = 1;
+      while (idx < len && depth > 0) {
+        if (isPostgres && sql[idx] === "/" && sql[idx + 1] === "*") {
+          depth++;
+          idx += 2;
+          continue;
+        }
+        if (sql[idx] === "*" && sql[idx + 1] === "/") {
+          depth--;
+          idx += 2;
+          continue;
+        }
+        idx++;
+      }
       tokens.push({ kind: "comment", text: sql.slice(start, idx), start, end: idx });
       continue;
     }
-    if (ch === "'" || ch === '"' || ch === "`") {
+
+    // PostgreSQL dollar-quoted strings (`$$...$$`, `$tag$...$tag$`).
+    if (isPostgres && ch === "$") {
+      const tag = matchDollarQuoteTag(sql, idx);
+      if (tag) {
+        const start = idx;
+        const closeIdx = sql.indexOf(tag, idx + tag.length);
+        idx = closeIdx === -1 ? len : closeIdx + tag.length;
+        tokens.push({ kind: "string", text: sql.slice(start, idx), start, end: idx });
+        continue;
+      }
+    }
+
+    // PostgreSQL escape string `E'...'` / `e'...'`.
+    if (isPostgres && (ch === "E" || ch === "e") && next === "'") {
+      const start = idx;
+      idx += 2;
+      while (idx < len) {
+        if (sql[idx] === "\\" && idx + 1 < len) {
+          idx += 2;
+          continue;
+        }
+        if (sql[idx] === "'") {
+          idx++;
+          if (sql[idx] === "'") {
+            idx++;
+            continue;
+          }
+          break;
+        }
+        idx++;
+      }
+      tokens.push({ kind: "string", text: sql.slice(start, idx), start, end: idx });
+      continue;
+    }
+
+    if (ch === "'" || ch === '"' || (isMysqlFamily && ch === "`")) {
       const quote = ch;
       const start = idx;
+      const allowBackslashEscape = isMysqlFamily && quote === "'";
       idx++;
       while (idx < len) {
-        if (sql[idx] === "\\" && quote !== "`" && idx + 1 < len) {
+        if (allowBackslashEscape && sql[idx] === "\\" && idx + 1 < len) {
           idx += 2;
           continue;
         }
@@ -125,27 +218,98 @@ function scanSqlTokens(sql: string): SimpleToken[] {
       tokens.push({ kind: "string", text: sql.slice(start, idx), start, end: idx });
       continue;
     }
+
     if (/[A-Za-z0-9_$]/.test(ch)) {
       const start = idx;
       while (idx < len && /[A-Za-z0-9_$]/.test(sql[idx]!)) idx++;
       tokens.push({ kind: "word", text: sql.slice(start, idx), start, end: idx });
       continue;
     }
+
+    let matchedOp: string | null = null;
+    for (const op of COMPOUND_OPERATORS) {
+      if (sql.startsWith(op, idx)) {
+        matchedOp = op;
+        break;
+      }
+    }
+    if (matchedOp) {
+      tokens.push({
+        kind: "symbol",
+        text: matchedOp,
+        start: idx,
+        end: idx + matchedOp.length,
+      });
+      idx += matchedOp.length;
+      continue;
+    }
+
     tokens.push({ kind: "symbol", text: ch, start: idx, end: idx + 1 });
     idx++;
   }
   return tokens;
 }
 
-function applyLimitToSingleStatement(statement: string, limit: number): string {
-  const tokens = scanSqlTokens(statement);
+/** Resolves the outer statement verb after a leading `WITH ...` CTE block (returns null if unparseable). */
+function resolveWithOuterCommand(significant: SimpleToken[]): string | null {
+  let depth = 0;
+  let sawCteBody = false;
+  for (let i = 1; i < significant.length; i++) {
+    const tok = significant[i]!;
+    if (tok.kind === "symbol") {
+      if (tok.text === "(") {
+        depth++;
+      } else if (tok.text === ")") {
+        depth = Math.max(0, depth - 1);
+        if (depth === 0) sawCteBody = true;
+      } else if (tok.text === "," && depth === 0) {
+        sawCteBody = false;
+      }
+      continue;
+    }
+    if (depth === 0 && sawCteBody && tok.kind === "word") {
+      const upper = tok.text.toUpperCase();
+      // Skip optional PostgreSQL SEARCH / CYCLE clauses between CTE body and outer command.
+      if (
+        upper === "SEARCH" ||
+        upper === "CYCLE" ||
+        upper === "BREADTH" ||
+        upper === "DEPTH" ||
+        upper === "FIRST" ||
+        upper === "BY" ||
+        upper === "SET" ||
+        upper === "TO" ||
+        upper === "DEFAULT" ||
+        upper === "USING"
+      ) {
+        continue;
+      }
+      return upper;
+    }
+  }
+  return null;
+}
+
+function applyLimitToSingleStatement(
+  statement: string,
+  limit: number,
+  dialect: Dialect = "postgres",
+): string {
+  const tokens = scanSqlTokens(statement, dialect);
   const significant = tokens.filter((tok) => tok.kind !== "ws" && tok.kind !== "comment");
   if (significant.length === 0) return statement;
 
   const first = significant[0]!;
   if (first.kind !== "word") return statement;
   const lead = first.text.toUpperCase();
-  if (lead !== "SELECT" && lead !== "WITH") return statement;
+  if (lead === "WITH") {
+    const outerVerb = resolveWithOuterCommand(significant);
+    if (outerVerb !== "SELECT" && outerVerb !== "TABLE" && outerVerb !== "VALUES") {
+      return statement;
+    }
+  } else if (lead !== "SELECT") {
+    return statement;
+  }
 
   let depth = 0;
   let hasTopLimit = false;
@@ -194,15 +358,24 @@ function applyLimitToSingleStatement(statement: string, limit: number): string {
     return `${before} LIMIT ${limit} ${after}`;
   }
 
-  const trimmed = statement.trimEnd();
-  const hasSemi = trimmed.endsWith(";");
-  const body = hasSemi ? trimmed.slice(0, -1).trimEnd() : trimmed;
-  return hasSemi ? `${body} LIMIT ${limit};` : `${body} LIMIT ${limit}`;
+  // Insert LIMIT right after the last significant non-semicolon token so trailing
+  // `--` line comments never swallow the injected LIMIT clause.
+  let lastCodeIdx = significant.length - 1;
+  while (
+    lastCodeIdx >= 0 &&
+    significant[lastCodeIdx]!.kind === "symbol" &&
+    significant[lastCodeIdx]!.text === ";"
+  ) {
+    lastCodeIdx--;
+  }
+  if (lastCodeIdx < 0) return statement;
+  const insertAt = significant[lastCodeIdx]!.end;
+  return `${statement.slice(0, insertAt)} LIMIT ${limit}${statement.slice(insertAt)}`;
 }
 
 /**
- * Injects a row limit (`LIMIT N`) into top-level SELECT/WITH statements that do not already
- * specify an explicit LIMIT/FETCH clause, leaving non-SELECT statements untouched.
+ * Injects a row limit (`LIMIT N`) into top-level SELECT/WITH...SELECT statements that do not
+ * already specify an explicit LIMIT/FETCH clause, leaving non-SELECT statements untouched.
  */
 export function applyQueryRowLimit(
   dialect: Dialect,
@@ -214,7 +387,7 @@ export function applyQueryRowLimit(
   if (statements.length === 0) return sql;
   const trailingSemi = sql.trimEnd().endsWith(";");
   const joined = statements
-    .map((stmt) => applyLimitToSingleStatement(stmt.text, limit))
+    .map((stmt) => applyLimitToSingleStatement(stmt.text, limit, dialect))
     .join(";\n");
   return trailingSemi && !joined.endsWith(";") ? `${joined};` : joined;
 }
@@ -263,9 +436,29 @@ function splitLeadingClause(line: string): { clause: string; rest: string } | nu
   return null;
 }
 
+/** Returns a set of 0-based line indices whose start falls inside a string literal or block comment. */
+function protectedLineStarts(sql: string, dialect: Dialect): Set<number> {
+  const protectedLines = new Set<number>();
+  const tokens = scanSqlTokens(sql, dialect);
+  const lineStarts: number[] = [0];
+  for (let i = 0; i < sql.length; i++) {
+    if (sql[i] === "\n") lineStarts.push(i + 1);
+  }
+  for (const tok of tokens) {
+    if (tok.kind !== "string" && tok.kind !== "comment") continue;
+    for (let lineIdx = 0; lineIdx < lineStarts.length; lineIdx++) {
+      const pos = lineStarts[lineIdx]!;
+      if (pos > tok.start && pos < tok.end) {
+        protectedLines.add(lineIdx);
+      }
+    }
+  }
+  return protectedLines;
+}
+
 /**
  * Beautifies SQL using the dialect-aware Rust formatter, then applies TablePlus-style
- * indentation preferences (`indentWith`, `indentWidth`, `indentType`).
+ * indentation preferences (`indentWith`, `indentWidth`, `indentType`) outside string literals.
  */
 export function beautifySql(
   dialect: Dialect,
@@ -275,11 +468,13 @@ export function beautifySql(
   if (!sql.trim()) return sql;
   const base = nativeApi.formatSql(dialect, sql);
   const indentUnit = options.indentWith === "tab" ? "\t" : " ".repeat(options.indentWidth);
+  const protectedLines = protectedLineStarts(base, dialect);
 
   if (options.indentType === "standard") {
     return base
       .split("\n")
-      .map((line) => {
+      .map((line, lineIdx) => {
+        if (protectedLines.has(lineIdx)) return line;
         if (line.startsWith("  ")) {
           return `${indentUnit}${line.slice(2)}`;
         }
@@ -288,33 +483,56 @@ export function beautifySql(
       .join("\n");
   }
 
-  const blocks = base.split("\n\n");
-  const formattedBlocks = blocks.map((block) => {
-    const lines = block.split("\n");
-    const parsed = lines.map((line) => ({ raw: line, split: splitLeadingClause(line) }));
+  const allLines = base.split("\n");
+  const outLines: string[] = [];
+  let blockStart = 0;
+
+  const flushBlock = (endExclusive: number) => {
+    const slice = allLines.slice(blockStart, endExclusive);
+    const parsed = slice.map((line, offset) => {
+      const globalLine = blockStart + offset;
+      return {
+        raw: line,
+        protectedLine: protectedLines.has(globalLine),
+        split: protectedLines.has(globalLine) ? null : splitLeadingClause(line),
+      };
+    });
     const maxClauseLen = parsed.reduce(
       (max, item) => (item.split ? Math.max(max, item.split.clause.length) : max),
       0,
     );
-    if (maxClauseLen === 0) return block;
+    if (maxClauseLen === 0) {
+      outLines.push(...slice);
+      return;
+    }
     const padWidth = Math.min(maxClauseLen, 12);
-    return parsed
-      .map(({ raw, split }) => {
-        if (!split) return raw;
+    for (const item of parsed) {
+      if (item.protectedLine || !item.split) {
+        outLines.push(item.raw);
+      } else {
         const keyword =
           options.indentType === "tabular-right"
-            ? split.clause.padStart(padWidth, " ")
-            : split.clause.padEnd(padWidth, " ");
-        return split.rest ? `${keyword} ${split.rest}` : keyword.trimEnd();
-      })
-      .join("\n");
-  });
-  return formattedBlocks.join("\n\n");
+            ? item.split.clause.padStart(padWidth, " ")
+            : item.split.clause.padEnd(padWidth, " ");
+        outLines.push(item.split.rest ? `${keyword} ${item.split.rest}` : keyword.trimEnd());
+      }
+    }
+  };
+
+  for (let i = 0; i < allLines.length; i++) {
+    if (allLines[i] === "" && !protectedLines.has(i)) {
+      flushBlock(i);
+      outLines.push("");
+      blockStart = i + 1;
+    }
+  }
+  flushBlock(allLines.length);
+  return outLines.join("\n");
 }
 
-/** Minifies SQL into a single compact line while preserving string literals and identifiers. */
-export function uglifySql(sql: string): string {
-  const tokens = scanSqlTokens(sql);
+/** Minifies SQL into a single compact line while preserving string literals, identifiers, and compound operators. */
+export function uglifySql(sql: string, dialect: Dialect = "postgres"): string {
+  const tokens = scanSqlTokens(sql, dialect);
   const out: string[] = [];
   let prevKind: SimpleToken["kind"] | null = null;
   let prevText = "";
@@ -332,15 +550,20 @@ export function uglifySql(sql: string): string {
     }
     if (tok.kind === "symbol") {
       const sym = tok.text;
-      if (sym === "," || sym === ";" || sym === ")" || sym === ".") {
+      if (sym === "," || sym === ";" || sym === ")" || sym === "." || sym === "::") {
         out.push(sym);
       } else if (sym === "(") {
-        if (prevKind === "word" && /^(FROM|JOIN|IN|VALUES|WHERE|AND|OR|ON|AS|USING|SET)$/i.test(prevText)) {
+        if (
+          prevKind === "word" &&
+          /^(FROM|JOIN|IN|VALUES|WHERE|AND|OR|ON|AS|USING|SET)$/i.test(prevText)
+        ) {
           out.push(" ");
         }
         out.push("(");
       } else {
-        if (out.length > 0 && prevText !== "(" && prevText !== ".") out.push(" ");
+        if (out.length > 0 && prevText !== "(" && prevText !== "." && prevText !== "::") {
+          out.push(" ");
+        }
         out.push(sym);
       }
       prevKind = "symbol";
@@ -351,6 +574,7 @@ export function uglifySql(sql: string): string {
       out.length > 0 &&
       prevText !== "(" &&
       prevText !== "." &&
+      prevText !== "::" &&
       !(prevKind === "symbol" && prevText === "-")
     ) {
       out.push(" ");

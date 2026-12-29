@@ -401,17 +401,17 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     const text = autoRunTarget ? autoRunTarget.sql : await resolveStatementToRun(runAll);
     if (!text || closed) return;
 
+    const execConn = connections().find((c) => c.id === connId) ?? currentConn();
     const runDb = autoRunTarget
       ? autoRunTarget.database
-      : selectedDatabase() || currentConn()?.database || null;
-    const runDialect = currentDialect();
+      : selectedDatabase() || execConn?.database || null;
+    const runDialect = execConn?.dialect ?? currentDialect();
     const runSchema = runDialect === "postgres" ? effectiveQuerySchema() : null;
 
-    const activeConn = currentConn();
-    if (activeConn) {
+    if (execConn) {
       const risk = nativeApi.classifySqlRisk(runDialect, text);
       const allowed = await guardWriteAction({
-        connection: activeConn,
+        connection: execConn,
         actionLabel:
           risk.level === "read-only"
             ? t("safe_mode.action_query_read")
@@ -573,7 +573,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   };
 
   const uglifyCurrentSql = () => {
-    const minified = uglifySql(sql());
+    const minified = uglifySql(sql(), currentDialect());
     sql.set(minified);
     editorRef?.setValue(minified);
     scheduleDraftSqlPersist();
@@ -612,11 +612,18 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
         ? results()[activeIdx]
         : results().find((entry) => entry.result.columns.length > 0);
     const target = activeExplain ?? activeEntry?.result ?? null;
-    if (!target || target.datasetId == null || target.rowCount === 0 || target.columns.length === 0) {
+    if (!target || target.datasetId == null || target.columns.length === 0) {
       return;
     }
+    let liveRowCount = target.rowCount;
+    try {
+      liveRowCount = nativeApi.datasetStats(target.datasetId).rowCount;
+    } catch {
+      // Fallback to initial metadata rowCount if dataset stats are unavailable.
+    }
+    if (liveRowCount === 0) return;
     const rowIndices: number[] = [];
-    for (let r = 0; r < target.rowCount; r++) rowIndices.push(r);
+    for (let r = 0; r < liveRowCount; r++) rowIndices.push(r);
     const colIndices: number[] = [];
     for (let c = 0; c < target.columns.length; c++) colIndices.push(c);
     const table = target.editableTable ?? (activeExplain ? "explain_plan" : "query_result");
@@ -934,14 +941,21 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   // Editor-focused TablePlus query shortcuts (Cmd+Enter, Cmd+Shift+Enter, Cmd+I, Cmd+Shift+I, Cmd+Shift+S)
   const editorFocused = signal(false);
   effect(() => {
-    if (getFocusedWorkspaceSession().activeTabId() !== props.tab.id || !editorFocused()) return;
+    const focused = getFocusedWorkspaceSession();
+    if (
+      focused.activeTabId() !== props.tab.id ||
+      !(props.tab.id in focused.tabsById()) ||
+      !editorFocused()
+    ) {
+      return;
+    }
     const unbind = keymap.bind(
       {
         [SHORTCUTS.runQueryAlt]: () => {
           void runSql(settings().queryDefaultRunMode === "all");
         },
         "mod+shift+enter": () => {
-          void runSql(true);
+          void runSql(settings().queryDefaultRunMode !== "all");
         },
         "mod+i": () => {
           formatCurrentSql();
