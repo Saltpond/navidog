@@ -23,6 +23,11 @@ import {
   mainWorkspaceSession,
   markWorkspaceFocused,
 } from "./src/stores/workspaceSessions";
+import {
+  bindReloadSnapshotSync,
+  flushReloadSnapshotOnTeardown,
+  restoreInProcessReloadState,
+} from "./src/stores/reloadState";
 import { bindDesktopMenu, bindGlobalShortcuts } from "./src/lib/shortcuts";
 import { bindSettingsEffects, hydrateSettings, settings } from "./src/stores/settings";
 import {
@@ -38,14 +43,21 @@ function Root() {
   bindSettingsEffects();
   loadConnectionStore();
   bindDesktopMenu();
+  bindReloadSnapshotSync();
 
   const unbindShortcuts = bindGlobalShortcuts();
-  cleanup(unbindShortcuts);
+  cleanup(() => {
+    flushReloadSnapshotOnTeardown();
+    unbindShortcuts();
+  });
 
   void Promise.all([hydrateSettings(), hydrateRecentConnections(), hydrateWorkspace()]).then(
     async () => {
       if (settings().autoCheckUpdates) {
         void runUpdateCheck(true);
+      }
+      if (await restoreInProcessReloadState()) {
+        return;
       }
       const behavior = settings().startupBehavior;
       if (behavior === "restore-last-connection") {

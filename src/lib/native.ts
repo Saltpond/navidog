@@ -243,6 +243,12 @@ export const nativeApi = {
   openLogDir(): string {
     return NavidogConfig.openLogDir();
   },
+  saveReloadSnapshot(token: string, payload: string): void {
+    NavidogConfig.saveReloadSnapshot(token, payload);
+  },
+  takeReloadSnapshot(token: string): string | null {
+    return NavidogConfig.takeReloadSnapshot(token) ?? null;
+  },
 
   testConnection(
     config: ConnectionConfig,

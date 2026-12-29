@@ -243,6 +243,40 @@ struct HistoryState {
     entries: Vec<SqlHistoryEntry>,
 }
 
+struct ReloadSnapshot {
+    token: String,
+    payload: String,
+}
+
+fn reload_snapshot_store() -> &'static Mutex<Option<ReloadSnapshot>> {
+    static SNAPSHOT: OnceLock<Mutex<Option<ReloadSnapshot>>> = OnceLock::new();
+    SNAPSHOT.get_or_init(|| Mutex::new(None))
+}
+
+fn save_reload_snapshot_inner(token: String, payload: String) {
+    if token.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = reload_snapshot_store().lock() {
+        *guard = Some(ReloadSnapshot { token, payload });
+    }
+}
+
+fn take_reload_snapshot_inner(token: &str) -> Option<String> {
+    if token.is_empty() {
+        return None;
+    }
+    let mut guard = reload_snapshot_store().lock().ok()?;
+    let matches = guard
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.token == token);
+    if matches {
+        guard.take().map(|snapshot| snapshot.payload)
+    } else {
+        None
+    }
+}
+
 fn history_state() -> &'static Mutex<HistoryState> {
     static STATE: OnceLock<Mutex<HistoryState>> = OnceLock::new();
     STATE.get_or_init(|| {
@@ -809,6 +843,19 @@ impl NavidogConfig {
     /// Creates the log directory if needed and opens it in the OS file manager.
     pub fn open_log_dir() -> Result<String, String> {
         logging::open_log_dir()
+    }
+
+    /// Stores an in-process JSON workspace snapshot keyed by a per-storage token so
+    /// full JS reloads (such as `Cmd+R` in the dev host) restore the live workspace
+    /// instead of dropping back into the cold-startup Connection Manager.
+    pub fn save_reload_snapshot(token: String, payload: String) {
+        save_reload_snapshot_inner(token, payload);
+    }
+
+    /// Consumes and returns the stored in-process reload snapshot only when `token`
+    /// matches, keeping isolated test runs and cold launches unaffected.
+    pub fn take_reload_snapshot(token: String) -> Option<String> {
+        take_reload_snapshot_inner(&token)
     }
 }
 
@@ -3068,5 +3115,16 @@ mod tests {
         assert_eq!(only_bundle, None);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reload_snapshot_matches_token_and_consumes_once() {
+        save_reload_snapshot_inner("tok-a".to_string(), "{\"ok\":1}".to_string());
+        assert_eq!(take_reload_snapshot_inner("tok-b"), None);
+        assert_eq!(
+            take_reload_snapshot_inner("tok-a").as_deref(),
+            Some("{\"ok\":1}")
+        );
+        assert_eq!(take_reload_snapshot_inner("tok-a"), None);
     }
 }

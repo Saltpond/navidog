@@ -38,6 +38,7 @@ import {
   updateWorkspaceTab,
   type WorkspaceTab,
 } from "../../stores/workspace";
+import { getFocusedWorkspaceSession } from "../../stores/workspaceSessions";
 import {
   createFilterRow,
   insertRowAfter,
@@ -729,7 +730,7 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
 
   // Register Cmd+S / Cmd+Z / Cmd+R / Cmd+Enter when this tab is active
   effect(() => {
-    if (activeTabId() !== props.tab.id) return;
+    if (getFocusedWorkspaceSession().activeTabId() !== props.tab.id) return;
     const mode = viewMode();
     registerGlobalActionHandlers({
       onSaveOrApply: () => {

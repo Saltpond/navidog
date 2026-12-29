@@ -41,10 +41,12 @@ import {
 import {
   addOpenedDatabaseToSession,
   allocateWorkspaceForConnectionManager,
+  extraWorkspaceSessions,
   getFocusedWorkspaceSession,
   mainActiveConnectionId,
   mainActiveDatabase,
   mainActiveSchema,
+  mainWorkspaceSession,
   openedDbKey,
   openTabInSession,
   removeConnectionFromAllSessions,
@@ -651,7 +653,7 @@ export async function connectToConnection(
       error: null,
       parentWindowId: resolveActiveParentWindowId(),
       onUnlocked: () => {
-        void connectToConnection(id);
+        void connectToConnection(id, undefined, undefined, options);
       },
     });
     return false;
@@ -696,7 +698,17 @@ export async function connectToConnection(
       connected: true,
       elapsedMs: status.latencyMs,
     });
-    await refreshDatabases(id);
+    const hasSessionScope = getSessionsForConnection(id).some(
+      (session) =>
+        Boolean(session.activeConnectionId() === id && session.activeDatabase()) ||
+        session.openedDatabases().some((entry) => entry.connectionId === id),
+    );
+    if (hasSessionScope) {
+      await refreshDatabases(id, { preserveSelection: true });
+      await refreshActiveSessionScopesForConnection(id);
+    } else {
+      await refreshDatabases(id);
+    }
     selectConnectionInspector(cfg);
     refreshSqlHistory();
     return true;
@@ -710,6 +722,113 @@ export async function connectToConnection(
     return false;
   } finally {
     connectingIds.update((m) => {
+      const copy = { ...m };
+      delete copy[id];
+      return copy;
+    });
+  }
+}
+
+function getSessionsForConnection(connectionId: string): WorkspaceSession[] {
+  return [mainWorkspaceSession, ...extraWorkspaceSessions()].filter(
+    (session) =>
+      session.activeConnectionId() === connectionId ||
+      session.openedDatabases().some((entry) => entry.connectionId === connectionId),
+  );
+}
+
+/**
+ * Refreshes the active database/schema objects for every workspace session
+ * currently viewing `connectionId`, preserving each session's selected scope.
+ */
+async function refreshActiveSessionScopesForConnection(connectionId: string): Promise<void> {
+  const cfg = getConnectionById(connectionId);
+  if (!cfg || cfg.dialect === "redis") return;
+
+  const sessions = getSessionsForConnection(connectionId);
+  const refreshedScopes = new Set<string>();
+  const tasks: Promise<void>[] = [];
+
+  for (const session of sessions) {
+    if (session.activeConnectionId() !== connectionId) continue;
+    const activeDb = session.activeDatabase();
+    const openedForConn =
+      session
+        .openedDatabases()
+        .find((entry) => entry.connectionId === connectionId && entry.database === activeDb) ??
+      session.openedDatabases().find((entry) => entry.connectionId === connectionId);
+    const db =
+      activeDb ??
+      openedForConn?.database ??
+      (cfg.dialect === "sqlite" ? "main" : cfg.database?.trim() || null);
+    if (!db) continue;
+
+    if (session.activeDatabase() !== db) {
+      session.activeDatabase.set(db);
+    }
+
+    if (cfg.dialect === "postgres") {
+      const requestedSchema = session.activeSchema() ?? openedForConn?.schema ?? null;
+      tasks.push(
+        (async () => {
+          await ensureSchemasLoaded(connectionId, db);
+          const schemas = schemasByConnDb()[`${connectionId}::${db}`] ?? [];
+          const targetSchema =
+            requestedSchema && schemas.some((s) => s.name === requestedSchema)
+              ? requestedSchema
+              : schemas.some((s) => s.name === "public")
+                ? "public"
+                : schemas[0]?.name ?? requestedSchema ?? "public";
+          session.activeSchema.set(targetSchema);
+          const dedupeKey = `${connectionId}::${db}::${targetSchema}`;
+          if (refreshedScopes.has(dedupeKey)) return;
+          refreshedScopes.add(dedupeKey);
+          await refreshAllObjects(connectionId, db, targetSchema);
+        })(),
+      );
+    } else {
+      session.activeSchema.set(null);
+      const dedupeKey = `${connectionId}::${db}::`;
+      if (refreshedScopes.has(dedupeKey)) continue;
+      refreshedScopes.add(dedupeKey);
+      tasks.push(refreshAllObjects(connectionId, db, null));
+    }
+  }
+
+  if (tasks.length > 0) {
+    await Promise.all(tasks);
+  }
+}
+
+/**
+ * Reconnects an existing connection in place without closing opened databases
+ * or open workspace tabs, then refreshes database lists and active session objects.
+ */
+export async function reconnectConnection(
+  id: string,
+  options?: { updateActive?: boolean },
+): Promise<boolean> {
+  const cfg = getConnectionById(id);
+  if (!cfg) return false;
+
+  connectingIds.update((m) => ({ ...m, [id]: true }));
+  try {
+    try {
+      nativeApi.disconnect(id);
+    } catch {
+      // ignore
+    }
+    connectedStatus.update((m) => {
+      if (!(id in m)) return m;
+      const copy = { ...m };
+      delete copy[id];
+      return copy;
+    });
+    dropConnectionCaches(id);
+    return await connectToConnection(id, undefined, undefined, options);
+  } finally {
+    connectingIds.update((m) => {
+      if (!(id in m)) return m;
       const copy = { ...m };
       delete copy[id];
       return copy;
@@ -862,7 +981,10 @@ export async function selectDatabaseForConnection(
   await openDatabaseInSession(getFocusedWorkspaceSession(), connectionId, database, schema);
 }
 
-export async function refreshDatabases(connectionId: string): Promise<void> {
+export async function refreshDatabases(
+  connectionId: string,
+  options?: { preserveSelection?: boolean },
+): Promise<void> {
   const cfg = getConnectionById(connectionId);
   if (!cfg) return;
   clearLoadedScopesForConnection(connectionId);
@@ -881,6 +1003,7 @@ export async function refreshDatabases(connectionId: string): Promise<void> {
           sizeBytes: null,
         })),
       }));
+      if (options?.preserveSelection) return;
       const preferredIdx = cfg.redis?.db ?? 0;
       const defaultDb =
         redisDbs.find((d) => d.index === preferredIdx)?.name ?? redisDbs[0]?.name ?? "db0";
@@ -890,6 +1013,7 @@ export async function refreshDatabases(connectionId: string): Promise<void> {
     }
     const dbs = await nativeApi.listDatabases(connectionId);
     databasesByConn.update((m) => ({ ...m, [connectionId]: dbs }));
+    if (options?.preserveSelection) return;
     const defaultDb =
       cfg.database ||
       (cfg.dialect === "sqlite" ? "main" : dbs[0]?.name ?? null);
@@ -907,8 +1031,8 @@ export async function refreshDatabases(connectionId: string): Promise<void> {
         activeSchema.set(defaultSchema);
         await refreshAllObjects(connectionId, defaultDb, defaultSchema);
       } else {
-        activeSchema.set(defaultDb);
-        await refreshAllObjects(connectionId, defaultDb, defaultDb);
+        activeSchema.set(null);
+        await refreshAllObjects(connectionId, defaultDb, null);
       }
     }
   } catch (err) {

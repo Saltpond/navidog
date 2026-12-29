@@ -1,6 +1,7 @@
 import type { TreeItem } from "nsh/base";
 import { t } from "nsh/i18n";
 import {
+  connectingIds,
   connectedStatus,
   connections,
   databasesByConn,
@@ -27,7 +28,7 @@ export function buildActiveDatabaseItemsTree(
 ): TreeItem[] {
   metaMap.clear();
   const conn = connections().find((c) => c.id === connectionId);
-  if (!conn || !connectedStatus()[connectionId]) return [];
+  if (!conn || (!connectedStatus()[connectionId] && !connectingIds()[connectionId])) return [];
 
   const q = filterText.trim().toLowerCase();
   const isExpanded = (id: string) => !expandedSet || expandedSet.has(id);
@@ -359,7 +360,7 @@ export function buildNavigatorTree(
           continue;
         }
 
-        const cats = buildCategories(db.name);
+        const cats = buildCategories(null);
         if (q && cats.length === 0 && !dbMatches) continue;
         dbChildren.push({
           id: dbNodeId,

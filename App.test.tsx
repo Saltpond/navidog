@@ -1887,6 +1887,129 @@ test("Structure grid supports 11 columns, arrow-key navigation, dirty highlighti
   }
 });
 
+test("restores live workspace across in-process reload instead of opening Connection Manager", async () => {
+  const { nativeApi } = await import("./src/lib/native");
+  const { RELOAD_TOKEN_STORAGE_KEY } = await import("./src/stores/reloadState");
+  const { unlink } = await import("fs/promises");
+  const connId = `reload-sqlite-${Date.now()}`;
+  const dbPath = `/tmp/navidog-${connId}.db`;
+  const reloadToken = `tok-${Date.now()}`;
+
+  nativeApi.saveConnection({
+    id: connId,
+    name: "Reload SQLite Test",
+    dialect: "sqlite",
+    groupId: null,
+    color: null,
+    host: "",
+    port: 0,
+    username: "",
+    database: "main",
+    sqlitePath: dbPath,
+    savePassword: false,
+    connectTimeoutSecs: 10,
+    readTimeoutSecs: 30,
+    charset: null,
+    extraParams: {},
+    ssl: { enabled: false, mode: "disable", caCertPath: null, clientCertPath: null, clientKeyPath: null },
+    ssh: { enabled: false, host: "", port: 22, username: "", authMethod: "password", privateKeyPath: null, saveSecret: false },
+    notes: null,
+    aiPolicy: "full",
+    aiRules: null,
+    readOnly: false,
+    isProduction: false,
+    safeMode: "silent",
+    redis: { mode: "standalone", db: 0, sentinelMasterName: null, nodes: [], keySeparator: ":" },
+  });
+
+  try {
+    const status = await nativeApi.connect(connId);
+    await nativeApi.executeSql(
+      connId,
+      "CREATE TABLE reload_items (id INTEGER PRIMARY KEY, label TEXT); INSERT INTO reload_items VALUES (1, 'kept-across-reload');",
+      "main",
+    );
+
+    const tableTabId = `table:${connId}:main::reload_items`;
+    nativeApi.saveReloadSnapshot(
+      reloadToken,
+      JSON.stringify({
+        mainWindowOpen: true,
+        connectionManagerOpen: false,
+        focusedWorkspaceId: "main",
+        connectedStatus: { [connId]: status },
+        mainSession: {
+          windowId: "main",
+          openedDatabases: [{ key: `${connId}::main`, connectionId: connId, database: "main", schema: null }],
+          activeConnectionId: connId,
+          activeDatabase: "main",
+          activeSchema: null,
+          dockLayout: {
+            center: {
+              type: "split",
+              id: 1,
+              axis: "horizontal",
+              children: [{ type: "tabs", id: 2, panels: [tableTabId], activeIndex: 0 }],
+            },
+            docks: {
+              left: { open: true, size: 256, activeIndex: 0, panels: [] },
+              right: { open: false, size: 280, activeIndex: 0, panels: [] },
+              bottom: { open: false, size: 200, activeIndex: 0, panels: [] },
+            },
+          },
+          tabsById: {
+            [tableTabId]: {
+              id: tableTabId,
+              kind: "table",
+              title: "reload_items",
+              connectionId: connId,
+              database: "main",
+              objectName: "reload_items",
+              objectKind: "table",
+            },
+          },
+          activeTabId: tableTabId,
+          activeDbKey: `${connId}::main`,
+          dbSnapshots: [],
+        },
+        extraSessions: [],
+      }),
+    );
+
+    const app = await open("./App.tsx", {
+      width: 1280,
+      height: 800,
+      platform: "macos",
+      storage: {
+        [RELOAD_TOKEN_STORAGE_KEY]: reloadToken,
+      },
+    });
+
+    await app.waitUntil(() => app.windowIds().includes("main"));
+    await app.waitFor("id:titlebar-status-pill");
+    await app.waitFor("reload_items");
+    assert(
+      !app.windowIds().includes("connection-manager"),
+      `expected reload to stay in workspace without opening Connection Manager, got ${app.windowIds().join(",")}`,
+    );
+
+    // Cmd+R in headless/release mode refreshes the active table without opening Connection Manager.
+    await app.keyboard.press("mod+r");
+    await app.waitFor("reload_items");
+    assert(
+      !app.windowIds().includes("connection-manager"),
+      `expected Cmd+R to keep main workspace open, got ${app.windowIds().join(",")}`,
+    );
+  } finally {
+    nativeApi.disconnect(connId);
+    nativeApi.deleteConnection(connId);
+    try {
+      await unlink(dbPath);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+});
 test("cell value drawer format switching preserves UTF-8 text and binary bytes across Text/JSON/Hex toggles", () => {
   const chineseTitle = "美国国债 2027-01-15";
   const utf8 = utf8Encode(chineseTitle);
@@ -2122,6 +2245,90 @@ test("TitleBar status pill shows marquee sweep on refresh and clears after settl
 
     await app.press("id:titlebar-status-pill");
     await app.waitFor("id:connection-info-popover");
+  } finally {
+    nativeApi.disconnect(connId);
+    nativeApi.deleteConnection(connId);
+    try {
+      await unlink(dbPath);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+});
+
+test("Reconnect reloads sidebar tables and preserves open tabs without manual refresh", async () => {
+  const { unlink } = await import("fs/promises");
+  const dbPath = `/tmp/navidog-reconnect-test-${Date.now()}.sqlite`;
+  const connId = `test-reconnect-${Date.now()}`;
+  const tabIdFor = (table: string) => `table:${connId}:main::${table}`;
+
+  nativeApi.saveConnection({
+    id: connId,
+    name: "Reconnect SQLite Test",
+    dialect: "sqlite",
+    groupId: null,
+    color: "green",
+    host: "",
+    port: 0,
+    username: "",
+    database: "main",
+    sqlitePath: dbPath,
+    savePassword: false,
+    connectTimeoutSecs: 10,
+    readTimeoutSecs: 30,
+    charset: null,
+    extraParams: {},
+    ssl: { enabled: false, mode: "disable", caCertPath: null, clientCertPath: null, clientKeyPath: null },
+    ssh: { enabled: false, host: "", port: 22, username: "", authMethod: "password", privateKeyPath: null, saveSecret: false },
+    notes: null,
+    aiPolicy: "full",
+    aiRules: null,
+    readOnly: false,
+    isProduction: false,
+    safeMode: "silent",
+    redis: { mode: "standalone", db: 0, sentinelMasterName: null, nodes: [], keySeparator: ":" },
+  });
+
+  try {
+    await nativeApi.connect(connId);
+    await nativeApi.executeSql(
+      connId,
+      "CREATE TABLE orders_initial (id INTEGER PRIMARY KEY, label TEXT); INSERT INTO orders_initial VALUES (1, 'before-reconnect');",
+      "main",
+    );
+    nativeApi.disconnect(connId);
+
+    const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
+    await app.waitUntil(() => app.windowIds().includes("connection-manager"));
+    await app.waitFor("Reconnect SQLite Test");
+    await app.press(`id:conn-manager-row-${connId}`);
+    await app.press(`id:conn-manager-row-${connId}`);
+    await app.waitUntil(() => app.windowIds().includes("main"));
+    await app.waitFor("id:navigator");
+    await app.waitFor("orders_initial");
+
+    // Open a table tab so we also verify reconnect preserves open workspace tabs.
+    await app.press("orders_initial");
+    await app.waitFor(`id:dock-tab-${tabIdFor("orders_initial")}`);
+
+    // Create a second table on the live SQLite DB before clicking Reconnect.
+    await nativeApi.executeSql(
+      connId,
+      "CREATE TABLE orders_after_reconnect (id INTEGER PRIMARY KEY, label TEXT);",
+      "main",
+    );
+
+    // Trigger Reconnect from the Connection Info popover without pressing Refresh.
+    await app.press("id:titlebar-status-pill");
+    await app.waitFor("id:conn-info-reconnect-btn");
+    await app.press("id:conn-info-reconnect-btn");
+    await app.waitUntil(() => app.layout("id:connection-info-popover") === null, { timeout: 5000 });
+
+    // Both the original and newly created tables must appear automatically in the sidebar,
+    // and the previously open table tab must remain open.
+    await app.waitFor("orders_initial");
+    await app.waitFor("orders_after_reconnect");
+    expect(app.layout(`id:dock-tab-${tabIdFor("orders_initial")}`)).not.toBeNull();
   } finally {
     nativeApi.disconnect(connId);
     nativeApi.deleteConnection(connId);

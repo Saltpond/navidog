@@ -1238,6 +1238,12 @@ export function flushQueryDraftForTab(tabId: string): void {
   queryBridges.get(tabId)?.flushDraft?.();
 }
 
+export function flushAllQueryDrafts(): void {
+  for (const bridge of queryBridges.values()) {
+    bridge.flushDraft?.();
+  }
+}
+
 export function getActiveQueryBridge(): ActiveQueryBridge | null {
   const curId = activeTabId();
   if (curId && queryBridges.has(curId)) {

@@ -16,7 +16,6 @@ import {
   openWorkspaceTab,
   quickOpenOpen,
   resetDockLayout,
-  tabsById,
   toggleAiPanel,
   toggleInspector,
   toggleSidebar,
@@ -80,24 +79,32 @@ export function triggerActiveRefresh(): void {
 }
 
 function triggerPrimaryAction(): void {
-  const id = activeTabId();
-  const tab = id ? tabsById()[id] : undefined;
-  if (tab?.kind === "table") {
+  const session = getFocusedWorkspaceSession();
+  const id = session.activeTabId();
+  const tab = id ? session.tabsById()[id] : undefined;
+  if (!tab) return;
+  if (tab.kind === "table" || tab.kind === "table-designer") {
     activeHandlers.onRefresh?.();
     return;
   }
-  activeHandlers.onRunQuery?.();
+  if (tab.kind === "query") {
+    activeHandlers.onRunQuery?.();
+  }
 }
 
 /** Command+Enter: apply active table filters on table tabs, otherwise run the active query. */
 function triggerSecondaryRunOrApply(): void {
-  const id = activeTabId();
-  const tab = id ? tabsById()[id] : undefined;
-  if (tab?.kind === "table") {
+  const session = getFocusedWorkspaceSession();
+  const id = session.activeTabId();
+  const tab = id ? session.tabsById()[id] : undefined;
+  if (!tab) return;
+  if (tab.kind === "table") {
     activeHandlers.onApplyFilters?.();
     return;
   }
-  activeHandlers.onRunQuery?.();
+  if (tab.kind === "query") {
+    activeHandlers.onRunQuery?.();
+  }
 }
 
 export function triggerNewQuery(): void {
@@ -169,12 +176,16 @@ export function bindGlobalShortcuts(): () => void {
       },
       [SHORTCUTS.prevTab]: () => cycleWorkspaceTab(-1),
       [SHORTCUTS.nextTab]: () => cycleWorkspaceTab(1),
-      [SHORTCUTS.runQuery]: () => triggerPrimaryAction(),
       [SHORTCUTS.runQueryAlt]: () => triggerSecondaryRunOrApply(),
       [SHORTCUTS.runAll]: () => activeHandlers.onRunAll?.(),
     },
     { when: "always" },
   );
+  // Cmd+R works even while a grid cell, editor, or toolbar control has keyboard focus.
+  const unbindRun = keymap.bind(SHORTCUTS.runQuery, () => triggerPrimaryAction(), {
+    when: "always",
+    overFocused: true,
+  });
   // Cmd+S works even while an inline grid input or details field has keyboard focus.
   const unbindSave = keymap.bind(SHORTCUTS.saveOrApply, () => triggerSaveOrApply(), {
     when: "always",
@@ -186,6 +197,7 @@ export function bindGlobalShortcuts(): () => void {
   });
   return () => {
     unbindMain();
+    unbindRun();
     unbindSave();
     unbindUndo();
   };
@@ -195,8 +207,10 @@ export function bindGlobalShortcuts(): () => void {
 export function bindDesktopMenu(): void {
   if (!desktopAvailable) return;
   effect(() => {
-    const id = activeTabId();
-    const onTable = id ? tabsById()[id]?.kind === "table" : false;
+    const session = getFocusedWorkspaceSession();
+    const id = session.activeTabId();
+    const kind = id ? session.tabsById()[id]?.kind : undefined;
+    const onTable = kind === "table" || kind === "table-designer";
     Menu.setApplicationMenu([
       {
         label: t("app.name"),

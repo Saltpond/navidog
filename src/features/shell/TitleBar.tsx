@@ -24,7 +24,6 @@ import { getTabStagedChanges } from "../../stores/activeChanges";
 import {
   connectedStatus,
   connectingIds,
-  connectToConnection,
   disconnectConnection,
   getConnectionById,
   loadingScopes,
@@ -35,6 +34,7 @@ import {
   openRedisInfoTab,
   openRedisMonitorTab,
   openRedisPubSubTab,
+  reconnectConnection,
   refreshAllObjects,
   refreshDatabases,
   saveConnectionConfig,
@@ -250,8 +250,7 @@ export function TitleBar(props: { session?: WorkspaceSession } = {}) {
     if (!c || reconnecting()) return;
     reconnecting.set(true);
     try {
-      disconnectConnection(c.id);
-      await connectToConnection(c.id);
+      await reconnectConnection(c.id, { updateActive: session.isMain });
       connInfoPopoverOpen.set(false);
     } finally {
       reconnecting.set(false);
@@ -276,7 +275,7 @@ export function TitleBar(props: { session?: WorkspaceSession } = {}) {
       const db = session.activeDatabase() ?? conn?.database ?? null;
       const tasks: Promise<void>[] = [];
       if (conn && isLiveConn()) {
-        tasks.push(refreshDatabases(conn.id));
+        tasks.push(refreshDatabases(conn.id, { preserveSelection: Boolean(db) }));
         if (db && conn.dialect !== "redis") {
           const schema = conn.dialect === "postgres" ? session.activeSchema() ?? "public" : null;
           tasks.push(refreshAllObjects(conn.id, db, schema));

@@ -23,7 +23,8 @@ import { registerGlobalActionHandlers } from "../../lib/shortcuts";
 import { clearTabStagedChanges, setTabStagedChanges } from "../../stores/activeChanges";
 import { connections, refreshAllObjects } from "../../stores/connections";
 import { guardWriteAction } from "../../stores/safeMode";
-import { activeTabId, updateWorkspaceTab, type WorkspaceTab } from "../../stores/workspace";
+import { updateWorkspaceTab, type WorkspaceTab } from "../../stores/workspace";
+import { getFocusedWorkspaceSession } from "../../stores/workspaceSessions";
 import { ColumnsGrid } from "./ColumnsGrid";
 import { createEmptyDraft, defaultColumnType, metadataToDraft, tagNewColumn } from "./columnTypes";
 import { DesignerSubTabs } from "./DesignerSubTabs";
@@ -265,10 +266,14 @@ export function TableDesigner(props: TableDesignerProps) {
   };
 
   effect(() => {
-    if (activeTabId() !== props.tab.id) return;
+    if (getFocusedWorkspaceSession().activeTabId() !== props.tab.id) return;
     registerGlobalActionHandlers({
       onSaveOrApply: () => void applyDraft(),
       onUndo: () => undoDraft(),
+      onRefresh: () => {
+        const name = beforeMeta()?.name ?? props.tab.objectName;
+        if (name) void loadExisting(name);
+      },
     });
   });
 

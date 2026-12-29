@@ -168,6 +168,21 @@ export function hasAnyOpenWorkspaceWindow(): boolean {
 
 export function createExtraWorkspaceSession(): WorkspaceSession {
   const windowId = `workspace-${nextWorkspaceCounter++}`;
+  return attachExtraWorkspaceSession(windowId, true);
+}
+
+export function createRestoredExtraWorkspaceSession(windowId: string): WorkspaceSession {
+  const match = /^workspace-(\d+)$/.exec(windowId);
+  if (match) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed >= nextWorkspaceCounter) {
+      nextWorkspaceCounter = parsed + 1;
+    }
+  }
+  return attachExtraWorkspaceSession(windowId, false);
+}
+
+function attachExtraWorkspaceSession(windowId: string, focusNow: boolean): WorkspaceSession {
   const session: WorkspaceSession = {
     windowId,
     isMain: false,
@@ -184,13 +199,15 @@ export function createExtraWorkspaceSession(): WorkspaceSession {
     activeDbKey: null,
   };
   extraWorkspaceSessions.update((list) => [...list, session]);
-  focusedWorkspaceId.set(windowId);
-  if (desktopAvailable) {
-    queueMicrotask(() => {
-      const win = Window.get(windowId);
-      win?.show();
-      win?.focus();
-    });
+  if (focusNow) {
+    focusedWorkspaceId.set(windowId);
+    if (desktopAvailable) {
+      queueMicrotask(() => {
+        const win = Window.get(windowId);
+        win?.show();
+        win?.focus();
+      });
+    }
   }
   return session;
 }

@@ -54,6 +54,7 @@ import {
   updateWorkspaceTab,
   type WorkspaceTab,
 } from "../../stores/workspace";
+import { getFocusedWorkspaceSession } from "../../stores/workspaceSessions";
 import { QueryBottomPane, type BoundQueryResult, type QueryMessage } from "./QueryBottomPane";
 import { QueryEditorBar } from "./QueryEditorBar";
 import { saveDefaultQuerySql } from "./queryDraftStore";
@@ -296,7 +297,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     if (activeTabId() !== props.tab.id) return;
     const connId = selectedConnId();
     const db = selectedDatabase() || currentConn()?.database || null;
-    const schema = currentDialect() === "postgres" ? effectiveQuerySchema() : db;
+    const schema = currentDialect() === "postgres" ? effectiveQuerySchema() : null;
     if (!connId || !connectedStatus()[connId]) return;
 
     const tableSummaries = objectsByScope()[scopeKey(connId, db, schema, "table")] ?? [];
@@ -328,7 +329,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   const buildCompletionCatalog = (): Record<string, string[]> => {
     const connId = selectedConnId();
     const db = selectedDatabase() || currentConn()?.database || null;
-    const schema = currentDialect() === "postgres" ? effectiveQuerySchema() : db;
+    const schema = currentDialect() === "postgres" ? effectiveQuerySchema() : null;
     if (!connId) return {};
     const tableSummaries = objectsByScope()[scopeKey(connId, db, schema, "table")] ?? [];
     const viewSummaries = objectsByScope()[scopeKey(connId, db, schema, "view")] ?? [];
@@ -922,7 +923,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
 
   // Register global keyboard handlers (Cmd+R / Cmd+Shift+R / Cmd+S) when this query tab is active
   effect(() => {
-    if (activeTabId() !== props.tab.id) return;
+    if (getFocusedWorkspaceSession().activeTabId() !== props.tab.id) return;
     registerGlobalActionHandlers({
       onRunQuery: () => void runSql(settings().queryDefaultRunMode === "all"),
       onRunAll: () => void runSql(true),

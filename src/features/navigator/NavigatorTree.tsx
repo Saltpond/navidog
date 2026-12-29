@@ -24,6 +24,7 @@ import { showContextMenu } from "../../lib/contextMenu";
 import { createDebouncedSearch } from "../../lib/debounce";
 import { setDetailsContext } from "../../stores/detailsContext";
 import {
+  connectingIds,
   connectedStatus,
   connections,
   databasesByConn,
@@ -127,12 +128,15 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
 
   const currentConn = computed(() => {
     const cid = session.activeConnectionId();
-    if (cid && connectedStatus()[cid]) {
+    if (cid && (connectedStatus()[cid] || connectingIds()[cid])) {
       const found = getConnectionById(cid);
       if (found) return found;
     }
     const firstOpened = session.openedDatabases()[0];
-    if (firstOpened && connectedStatus()[firstOpened.connectionId]) {
+    if (
+      firstOpened &&
+      (connectedStatus()[firstOpened.connectionId] || connectingIds()[firstOpened.connectionId])
+    ) {
       return getConnectionById(firstOpened.connectionId) ?? null;
     }
     return null;
@@ -397,7 +401,7 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
       refreshSavedQueries(conn.id, db, sc);
       return;
     }
-    void refreshDatabases(conn.id);
+    void refreshDatabases(conn.id, { preserveSelection: Boolean(db) });
     if (db && conn.dialect !== "redis") {
       const sc = conn.dialect === "postgres" ? session.activeSchema() ?? "public" : null;
       void refreshAllObjects(conn.id, db, sc);

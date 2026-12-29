@@ -4,7 +4,8 @@ import { Badge, Button, CodeEditor, ErrorBanner, Icon, IconButton, LoadingIndica
 import { nativeApi, type Dialect, type ObjectKind } from "../../lib/native";
 import { registerGlobalActionHandlers } from "../../lib/shortcuts";
 import { connections, refreshAllObjects } from "../../stores/connections";
-import { activeTabId, updateWorkspaceTab, type WorkspaceTab } from "../../stores/workspace";
+import { updateWorkspaceTab, type WorkspaceTab } from "../../stores/workspace";
+import { getFocusedWorkspaceSession } from "../../stores/workspaceSessions";
 
 function defaultDdlTemplate(dialect: Dialect, kind: ObjectKind, name: string): string {
   const safeName = name || `new_${kind}`;
@@ -102,7 +103,7 @@ export function ObjectDdlDesigner(props: { tab: WorkspaceTab }) {
   };
 
   effect(() => {
-    if (activeTabId() !== props.tab.id) return;
+    if (getFocusedWorkspaceSession().activeTabId() !== props.tab.id) return;
     registerGlobalActionHandlers({
       onSaveOrApply: () => void applyDdl(),
     });
