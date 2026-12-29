@@ -696,6 +696,10 @@ designer:
   trigger_body: 触发器定义
   trigger_properties: 触发器定义
   triggers_count: "%{count} 个触发器"
+  trigger_col_name: 名称
+  trigger_col_event: 事件
+  trigger_col_timing: 时机
+  trigger_col_created: 创建时间
   add_trigger: 添加触发器
   add_trigger_short: 触发器
   manual_input: 手动输入…

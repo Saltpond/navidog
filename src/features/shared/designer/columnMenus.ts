@@ -30,6 +30,21 @@ export function openDataTypeMenu(
       label: preset.base,
       checked: isCurrent,
       onSelect: () => {
+        if (preset.base.toLowerCase() === "enum") {
+          const existingEnum = /^enum\s*\(/i.test(col.dataType?.trim() ?? "")
+            ? col.dataType.trim()
+            : "enum('value1','value2')";
+          onPatch({
+            typeSchema: null,
+            typeBase: existingEnum,
+            typeLength: null,
+            typeScale: null,
+            typeSuffix: null,
+            dataType: existingEnum,
+          });
+          onManualEdit();
+          return;
+        }
         const nextLength = preset.length ? (preset.defaultLength ?? null) : null;
         const nextScale = preset.scale ? (preset.defaultScale ?? null) : null;
         const nextSuffix = preset.unsigned ? (col.typeSuffix ?? null) : null;
@@ -77,7 +92,15 @@ export function openCharsetMenu(
     ...MYSQL_CHARSET_OPTIONS.map((cs) => ({
       label: cs,
       checked: cur === cs.toLowerCase(),
-      onSelect: () => onPatch({ characterSet: cs }),
+      onSelect: () => {
+        const compatible = collationsForCharset(cs);
+        const curColl = col.collation?.trim() ?? "";
+        const nextColl =
+          curColl && compatible.some((c) => c.toLowerCase() === curColl.toLowerCase())
+            ? col.collation
+            : null;
+        onPatch({ characterSet: cs, collation: nextColl });
+      },
     })),
     { type: "separator" },
     {

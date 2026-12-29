@@ -305,16 +305,16 @@ export function TableTriggersPopover(props: TableTriggersPopoverProps) {
           <View class="w-[310px] shrink-0 border-r border-hairline">
             <View class="flex-row items-center border-b border-border bg-surface-subtle px-2 py-1.5">
               <Text class="w-24 shrink-0 truncate font-mono text-[11px] font-semibold text-foreground/85">
-                name
+                {t("designer.trigger_col_name")}
               </Text>
               <Text class="w-14 shrink-0 truncate font-mono text-[11px] font-semibold text-foreground/85">
-                event
+                {t("designer.trigger_col_event")}
               </Text>
               <Text class="w-14 shrink-0 truncate font-mono text-[11px] font-semibold text-foreground/85">
-                timing
+                {t("designer.trigger_col_timing")}
               </Text>
               <Text class="min-w-0 flex-1 truncate font-mono text-[11px] font-semibold text-foreground/85">
-                created
+                {t("designer.trigger_col_created")}
               </Text>
             </View>
 

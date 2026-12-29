@@ -499,10 +499,11 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
     updateActiveStatus(meta.totalRows ?? meta.rowCount, meta.elapsedMs, pendingChangeCount());
   });
 
-  // Keep workspace tab dirty flag and status bar synchronized (no-op guarded)
+  // Keep workspace tab dirty flag (including embedded Structure/Index edits) and status bar synchronized
   effect(() => {
     const count = pendingChangeCount();
-    updateWorkspaceTab(props.tab.id, { dirty: count > 0 });
+    const schemaDirty = designerState().hasChanges;
+    updateWorkspaceTab(props.tab.id, { dirty: count > 0 || schemaDirty });
     if (activeTabId() === props.tab.id && activeConnectionId() === props.tab.connectionId) {
       statusInfo.update((prev) =>
         prev.pendingChanges === count ? prev : { ...prev, pendingChanges: count },

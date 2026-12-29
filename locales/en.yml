@@ -696,6 +696,10 @@ designer:
   trigger_body: Definition
   trigger_properties: Trigger Definition
   triggers_count: "%{count} trigger(s)"
+  trigger_col_name: Name
+  trigger_col_event: Event
+  trigger_col_timing: Timing
+  trigger_col_created: Created
   add_trigger: Add Trigger
   add_trigger_short: Trigger
   manual_input: Manual input…

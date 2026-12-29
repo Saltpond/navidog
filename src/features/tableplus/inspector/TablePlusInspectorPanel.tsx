@@ -312,7 +312,7 @@ function StructureColumnDetails(props: { ctx: StructureColumnDetailsContext; que
               const trimmed = val.trim();
               props.ctx.onPatch({
                 extra: trimmed || null,
-                autoIncrement: trimmed.toLowerCase().includes("auto_increment"),
+                autoIncrement: /\bauto_?increment\b/i.test(trimmed),
               });
             }}
           />

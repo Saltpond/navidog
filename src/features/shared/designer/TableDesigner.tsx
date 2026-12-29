@@ -21,7 +21,7 @@ import {
 } from "../../../lib/native";
 import { registerTabActionHandlers } from "../../../lib/shortcuts";
 import { clearTabStagedChanges, setTabStagedChanges } from "../../../stores/activeChanges";
-import { connections, refreshAllObjects } from "../../../stores/connections";
+import { beginConnectionActivity, connections, refreshAllObjects } from "../../../stores/connections";
 import { guardWriteAction } from "../../../stores/safeMode";
 import { updateWorkspaceTab, type WorkspaceTab } from "../../../stores/workspace";
 import { getFocusedWorkspaceSession } from "../../../stores/workspaceSessions";
@@ -210,10 +210,15 @@ export function TableDesigner(props: TableDesignerProps) {
   const applyDraft = async () => {
     const c = conn();
     if (!c || !hasChanges()) return;
-    const plan = diffPlan();
+    // Capture the exact metadata & draft snapshots approved in Safe Mode so a concurrent
+    // undo/edit while the prompt is open cannot execute a different DDL plan.
+    const metaSnapshot = beforeMeta();
+    const draftSnapshot = draft();
+    const plan = nativeApi.diffTable(metaSnapshot, draftSnapshot);
+    if (plan.statements.length === 0) return;
     const allowed = await guardWriteAction({
       connection: c,
-      actionLabel: t("safe_mode.action_schema_change", { table: draft().name }),
+      actionLabel: t("safe_mode.action_schema_change", { table: draftSnapshot.name }),
       sqlStatements: plan.statements,
       riskLevel: "ddl",
       onBlocked: (msg) => errorMsg.set(msg),
@@ -222,17 +227,18 @@ export function TableDesigner(props: TableDesignerProps) {
     saving.set(true);
     errorMsg.set(null);
     successMsg.set(null);
+    const finishActivity = beginConnectionActivity(c.id);
     try {
       const applied = await nativeApi.applyTableDraft(
         c.id,
-        beforeMeta(),
-        draft(),
+        metaSnapshot,
+        draftSnapshot,
         props.tab.database ?? c.database ?? null,
       );
       successMsg.set(
         t("designer.applied_statements", { count: String(applied.statements.length) }),
       );
-      const nextName = draft().name;
+      const nextName = draftSnapshot.name;
       if (props.embedded) {
         updateWorkspaceTab(props.tab.id, { objectName: nextName, title: nextName });
       } else {
@@ -252,6 +258,7 @@ export function TableDesigner(props: TableDesignerProps) {
     } catch (err) {
       errorMsg.set(err instanceof Error ? err.message : String(err));
     } finally {
+      finishActivity();
       saving.set(false);
     }
   };

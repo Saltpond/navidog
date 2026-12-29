@@ -725,7 +725,7 @@ export function ColumnsGrid(props: ColumnsGridProps) {
                               const trimmed = v.trim();
                               patchColumn(realIdx(), {
                                 extra: trimmed || null,
-                                autoIncrement: trimmed.toLowerCase().includes("auto_increment"),
+                                autoIncrement: /\bauto_?increment\b/i.test(trimmed),
                               });
                             }}
                             onSubmit={stopEdit}

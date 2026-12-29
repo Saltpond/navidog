@@ -282,9 +282,26 @@ fn normalized_index_method(method: Option<&str>) -> String {
     }
 }
 
+fn mysql_index_kind_prefix(dialect: Dialect, method: Option<&str>) -> Option<&'static str> {
+    if !matches!(dialect, Dialect::MySql | Dialect::MariaDb) {
+        return None;
+    }
+    let m = method?.trim();
+    if m.eq_ignore_ascii_case("fulltext") {
+        Some("FULLTEXT ")
+    } else if m.eq_ignore_ascii_case("spatial") {
+        Some("SPATIAL ")
+    } else {
+        None
+    }
+}
+
 fn using_method_clause(dialect: Dialect, method: Option<&str>) -> String {
     let m = method.unwrap_or("").trim();
     if m.is_empty() || m.eq_ignore_ascii_case("btree") {
+        return String::new();
+    }
+    if mysql_index_kind_prefix(dialect, Some(m)).is_some() {
         return String::new();
     }
     match dialect {
@@ -559,7 +576,14 @@ fn format_create_index_sql(
     {
         return None;
     }
-    let unique = if idx.unique { "UNIQUE " } else { "" };
+    let kind_prefix = mysql_index_kind_prefix(dialect, idx.method.as_deref());
+    let unique = if let Some(prefix) = kind_prefix {
+        prefix
+    } else if idx.unique {
+        "UNIQUE "
+    } else {
+        ""
+    };
     let cols = idx
         .columns
         .iter()
@@ -1318,9 +1342,24 @@ fn diff_postgres(old: &TableMetadata, after: &TableDraft) -> Result<SchemaDiffPl
                         ));
                     }
                     let col_q = quote_ident(d, &col.name);
-                    if info_type_key(old_col) != draft_type_key(col) {
+                    let old_coll = old_col
+                        .collation
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"));
+                    let new_coll = col
+                        .collation
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"));
+                    if info_type_key(old_col) != draft_type_key(col) || old_coll != new_coll {
+                        let collate_clause = match new_coll {
+                            Some(c) => format!(" COLLATE {}", format_pg_collation_ref(c)),
+                            None if old_coll.is_some() => " COLLATE \"default\"".to_owned(),
+                            None => String::new(),
+                        };
                         statements.push(format!(
-                            "ALTER TABLE {target}\n  ALTER COLUMN {col_q} TYPE {};",
+                            "ALTER TABLE {target}\n  ALTER COLUMN {col_q} TYPE {}{collate_clause};",
                             format_type_ref(d, col)
                         ));
                     }
@@ -2452,5 +2491,86 @@ mod tests {
         let plan = diff_table_draft(None, &draft).unwrap();
         assert!(plan.statements[0].contains("COLLATE \"private\".\"casefold\""));
         assert!(plan.statements[0].contains("COLLATE \"en_US.utf8\""));
+    }
+
+    #[test]
+    fn postgres_diffs_column_collation_changes() {
+        let mut old_col = info_col("title", "text", 1);
+        old_col.type_base = "text".into();
+        let old = TableMetadata {
+            dialect: Dialect::Postgres,
+            database: Some("app".into()),
+            schema: Some("public".into()),
+            name: "posts".into(),
+            engine: None,
+            charset: None,
+            collation: None,
+            comment: None,
+            owner: None,
+            primary_key_name: None,
+            columns: vec![old_col],
+            indexes: Vec::new(),
+            foreign_keys: Vec::new(),
+            checks: Vec::new(),
+            triggers: Vec::new(),
+        };
+        let mut after = TableDraft::from_metadata(&old);
+        after.columns[0].collation = Some("\"private\".\"casefold\"".into());
+
+        let plan = diff_table_draft(Some(&old), &after).unwrap();
+        assert_eq!(
+            plan.statements,
+            vec!["ALTER TABLE \"public\".\"posts\"\n  ALTER COLUMN \"title\" TYPE text COLLATE \"private\".\"casefold\";"]
+        );
+    }
+
+    #[test]
+    fn mysql_maps_fulltext_and_spatial_to_index_kinds_not_using_methods() {
+        let draft = TableDraft {
+            dialect: Dialect::MySql,
+            database: Some("app".into()),
+            schema: Some("app".into()),
+            name: "docs".into(),
+            engine: Some("InnoDB".into()),
+            charset: None,
+            collation: None,
+            comment: None,
+            owner: None,
+            primary_key_name: None,
+            columns: vec![
+                ColumnDraft::from(&info_col("body", "text", 1)),
+                ColumnDraft::from(&info_col("geom", "geometry", 2)),
+            ],
+            indexes: vec![
+                IndexInfo {
+                    name: "idx_body_ft".into(),
+                    columns: vec!["body".into()],
+                    unique: false,
+                    primary: false,
+                    method: Some("FULLTEXT".into()),
+                    predicate: None,
+                    include_columns: Vec::new(),
+                    constraint_name: None,
+                },
+                IndexInfo {
+                    name: "idx_geom_sp".into(),
+                    columns: vec!["geom".into()],
+                    unique: false,
+                    primary: false,
+                    method: Some("SPATIAL".into()),
+                    predicate: None,
+                    include_columns: Vec::new(),
+                    constraint_name: None,
+                },
+            ],
+            foreign_keys: Vec::new(),
+            checks: Vec::new(),
+            triggers: Vec::new(),
+        };
+        let plan = diff_table_draft(None, &draft).unwrap();
+        let joined = plan.statements.join("\n");
+        assert!(joined.contains("CREATE FULLTEXT INDEX `idx_body_ft`"), "{joined}");
+        assert!(joined.contains("CREATE SPATIAL INDEX `idx_geom_sp`"), "{joined}");
+        assert!(!joined.contains("USING FULLTEXT") && !joined.contains("USING SPATIAL"), "{joined}");
     }
 }

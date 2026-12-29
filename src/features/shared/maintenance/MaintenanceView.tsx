@@ -51,6 +51,68 @@ function actionsForDialect(dialect: Dialect): ActionDef[] {
 /**
  * Dialect-aware Table Maintenance view with live execution log.
  */
+function previewMaintenanceSql(
+  dialect: Dialect,
+  database: string | null,
+  schema: string | null,
+  table: string,
+  action: MaintenanceAction,
+): string {
+  const quote = (id: string) =>
+    dialect === "mysql" || dialect === "mariadb"
+      ? `\`${id.replace(/`/g, "``")}\``
+      : `"${id.replace(/"/g, '""')}"`;
+  const scope =
+    dialect === "postgres"
+      ? schema?.trim() || "public"
+      : schema?.trim() || database?.trim() || null;
+  const target = scope ? `${quote(scope)}.${quote(table)}` : quote(table);
+
+  if (dialect === "sqlite") {
+    switch (action) {
+      case "analyze":
+        return `ANALYZE ${target};`;
+      case "vacuum":
+        return "VACUUM;";
+      case "reindex":
+        return `REINDEX ${target};`;
+      case "integrityCheck":
+      case "check":
+        return "PRAGMA integrity_check;";
+      case "optimize":
+        return "PRAGMA optimize;";
+      default:
+        return `${action.toUpperCase()} ${target};`;
+    }
+  }
+  if (dialect === "postgres") {
+    switch (action) {
+      case "analyze":
+        return `ANALYZE ${target};`;
+      case "vacuum":
+      case "optimize":
+        return `VACUUM (ANALYZE) ${target};`;
+      case "reindex":
+        return `REINDEX TABLE ${target};`;
+      default:
+        return `${action.toUpperCase()} ${target};`;
+    }
+  }
+  switch (action) {
+    case "analyze":
+      return `ANALYZE TABLE ${target};`;
+    case "optimize":
+      return `OPTIMIZE TABLE ${target};`;
+    case "check":
+    case "integrityCheck":
+      return `CHECK TABLE ${target};`;
+    case "repair":
+      return `REPAIR TABLE ${target};`;
+    default:
+      return `${action.toUpperCase()} TABLE ${target};`;
+  }
+}
+
 export function MaintenanceView(props: { tab: WorkspaceTab }) {
   const conn = () => connections().find((c) => c.id === props.tab.connectionId);
   const dialect = (): Dialect => conn()?.dialect ?? "sqlite";
@@ -63,11 +125,20 @@ export function MaintenanceView(props: { tab: WorkspaceTab }) {
   const runAction = async (action: MaintenanceAction) => {
     const c = conn();
     if (!c) return;
+    const previewSql = previewMaintenanceSql(
+      c.dialect,
+      props.tab.database ?? c.database ?? null,
+      props.tab.schema ?? null,
+      tableName(),
+      action,
+    );
+    const riskLevel =
+      action === "integrityCheck" || action === "check" ? "read-only" : "ddl";
     const allowed = await guardWriteAction({
       connection: c,
       actionLabel: `${action.toUpperCase()} ${tableName()}`,
-      sqlStatements: [`${action.toUpperCase()} ${tableName()}`],
-      riskLevel: "ddl",
+      sqlStatements: [previewSql],
+      riskLevel,
       onBlocked: (msg) => errorMsg.set(msg),
     });
     if (!allowed) return;

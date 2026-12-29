@@ -3,7 +3,8 @@ import { t } from "nsh/i18n";
 import { Badge, Button, CodeEditor, ErrorBanner, Icon, IconButton, LoadingIndicator } from "../../../components";
 import { nativeApi, type Dialect, type ObjectKind } from "../../../lib/native";
 import { registerTabActionHandlers } from "../../../lib/shortcuts";
-import { connections, refreshAllObjects } from "../../../stores/connections";
+import { beginConnectionActivity, connections, refreshAllObjects } from "../../../stores/connections";
+import { guardWriteAction } from "../../../stores/safeMode";
 import { updateWorkspaceTab, type WorkspaceTab } from "../../../stores/workspace";
 import { getFocusedWorkspaceSession } from "../../../stores/workspaceSessions";
 
@@ -79,25 +80,36 @@ export function ObjectDdlDesigner(props: { tab: WorkspaceTab }) {
 
   const applyDdl = async () => {
     const c = conn();
-    if (!c || !ddl().trim()) return;
+    const sqlSnapshot = ddl().trim();
+    if (!c || !sqlSnapshot) return;
+    const allowed = await guardWriteAction({
+      connection: c,
+      actionLabel: t("safe_mode.action_schema_change", { table: props.tab.title }),
+      sqlStatements: [sqlSnapshot],
+      riskLevel: "ddl",
+      onBlocked: (msg) => errorMsg.set(msg),
+    });
+    if (!allowed) return;
     applying.set(true);
     errorMsg.set(null);
     successMsg.set(null);
+    const finishActivity = beginConnectionActivity(c.id);
     try {
       const exec = await nativeApi.executeSql(
         c.id,
-        ddl(),
+        sqlSnapshot,
         props.tab.database ?? c.database ?? null,
       );
       for (const r of exec.results) {
         if (r.datasetId != null) nativeApi.disposeDataset(r.datasetId);
       }
-      originalDdl.set(ddl());
+      originalDdl.set(sqlSnapshot);
       successMsg.set(`Applied (${exec.totalElapsedMs} ms).`);
       await refreshAllObjects(c.id, props.tab.database ?? c.database ?? null, props.tab.schema ?? null);
     } catch (err) {
       errorMsg.set(err instanceof Error ? err.message : String(err));
     } finally {
+      finishActivity();
       applying.set(false);
     }
   };
