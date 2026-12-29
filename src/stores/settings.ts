@@ -29,6 +29,8 @@ export interface AppSettings {
   sqlIndentWith: SqlIndentWith;
   sqlIndentWidth: SqlIndentWidth;
   sqlIndentType: SqlIndentType;
+  dbRailShowDatabaseName: boolean;
+  dbRailShowConnectionName: boolean;
   updateChannel: UpdateChannel;
   autoCheckUpdates: boolean;
   debugLogging: boolean;
@@ -50,6 +52,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sqlIndentWith: "spaces",
   sqlIndentWidth: 2,
   sqlIndentType: "standard",
+  dbRailShowDatabaseName: true,
+  dbRailShowConnectionName: false,
   updateChannel: "stable",
   autoCheckUpdates: true,
   debugLogging: false,
@@ -91,8 +95,19 @@ export async function hydrateSettings(): Promise<void> {
   try {
     const raw = await Storage.getItem(STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<AppSettings>;
-      const merged = { ...DEFAULT_SETTINGS, ...parsed };
+      const parsed = JSON.parse(raw) as Partial<AppSettings> & {
+        dbRailLabelMode?: "database" | "connection";
+      };
+      const migrated: Partial<AppSettings> = { ...parsed };
+      if (
+        parsed.dbRailShowDatabaseName === undefined &&
+        parsed.dbRailShowConnectionName === undefined &&
+        parsed.dbRailLabelMode
+      ) {
+        migrated.dbRailShowDatabaseName = parsed.dbRailLabelMode === "database";
+        migrated.dbRailShowConnectionName = parsed.dbRailLabelMode === "connection";
+      }
+      const merged = { ...DEFAULT_SETTINGS, ...migrated };
       const effective = applySettingsSideEffects(merged);
       settings.set(effective);
     }

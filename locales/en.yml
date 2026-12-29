@@ -30,6 +30,7 @@ menu:
   close_other_tabs: Close Other Tabs
   close_all_tabs: Close All Tabs
   duplicate_tab: Duplicate Tab
+  reopen_closed_query: Reopen Closed Query
   detach_tab: Move Tab to New Window
   reattach_tab: Return to Main Window
   settings: Settings…
@@ -317,6 +318,9 @@ navigator:
   tab_items: Items
   tab_queries: Queries
   tab_history: History
+  rail_display_options: Display Options
+  rail_show_database_name: Show database name
+  rail_show_connection_name: Show connection name
   no_active_connection_title: No Active Connection
   no_active_connection_hint: Open the Connection Manager to connect to a database.
   open_connections_cta: Open Connections
@@ -530,6 +534,7 @@ grid:
   null_label: "NULL"
 
 query:
+  tab_title: SQL Query
   untitled: Untitled Query
   run: Run
   run_current: Run Current
@@ -551,6 +556,8 @@ query:
   no_limit: No limit
   limit_rows: "%{count} rows"
   add_to_queries: Add to Queries
+  save_selection_to_queries: Save Selection to Queries…
+  added_to_queries_ok: "Added '%{name}' to Queries"
   save_sql_as: Save SQL as...
   default_run: Default
   change_shortcuts: Change Shortcut Keys...

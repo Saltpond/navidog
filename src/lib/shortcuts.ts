@@ -110,8 +110,10 @@ export function triggerNewQuery(): void {
   openWorkspaceTab({
     id,
     kind: "query",
-    title: t("query.untitled"),
+    title: t("query.tab_title"),
     connectionId: "",
+    isDefaultQuery: true,
+    dirty: false,
   });
 }
 

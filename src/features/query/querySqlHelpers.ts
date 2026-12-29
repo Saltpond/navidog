@@ -54,6 +54,20 @@ export function computeCursorLocation(
   };
 }
 
+/** Extracts selected text from an editor buffer using 0-based anchor/head line & column positions. */
+export function extractSelectionText(
+  text: string,
+  anchorLine: number,
+  anchorColumn: number,
+  headLine: number,
+  headColumn: number,
+): string {
+  const startLoc = computeCursorLocation(text, anchorLine, anchorColumn).location;
+  const endLoc = computeCursorLocation(text, headLine, headColumn).location;
+  if (startLoc === endLoc) return "";
+  return startLoc < endLoc ? text.slice(startLoc, endLoc) : text.slice(endLoc, startLoc);
+}
+
 interface SimpleToken {
   kind: "word" | "string" | "comment" | "symbol" | "ws";
   text: string;

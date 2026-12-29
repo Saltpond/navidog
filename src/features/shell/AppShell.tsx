@@ -24,7 +24,9 @@ import {
   connectToConnection,
   loadingScopes,
   openQueryTabForConnection,
+  reopenLastClosedQueryTab,
 } from "../../stores/connections";
+import { closedQueryCount } from "../query/queryDraftStore";
 import {
   AI_PANEL_ID,
   canDetachTab,
@@ -364,6 +366,14 @@ export function AppShell(props: AppShellSlots) {
               onSelect: () => duplicateWorkspaceTab(panelId),
             }
           : null,
+        closedQueryCount() > 0
+          ? {
+              label: t("menu.reopen_closed_query"),
+              onSelect: () => {
+                reopenLastClosedQueryTab();
+              },
+            }
+          : null,
         session.isMain && desktopAvailable && tab
           ? {
               label: t("menu.detach_tab"),
@@ -500,7 +510,7 @@ export function AppShell(props: AppShellSlots) {
           const inSideDock = isPanelInSideDock(layout, dockTab.panel);
           return (
             <View
-              class={`h-[34px] flex-1 border-b border-hairline ${
+              class={`h-[40px] flex-1 border-b border-hairline ${
                 inSideDock ? (isMac ? "bg-transparent" : "bg-sidebar") : "bg-surface-subtle/80"
               }`}
             />
@@ -520,15 +530,15 @@ export function AppShell(props: AppShellSlots) {
             : "bg-surface-subtle/80";
           const pillCls = dockTab.active
             ? inSideDock
-              ? "h-[26px] flex-row items-center gap-1.5 rounded-[6px] border border-border/60 bg-foreground/12 px-2"
-              : "h-[26px] flex-row items-center gap-1.5 rounded-[6px] border border-border/80 bg-card px-2 shadow-xs"
+              ? "h-[30px] flex-row items-center gap-1.5 rounded-[7px] border border-border/60 bg-foreground/12 px-2.5"
+              : "h-[30px] flex-row items-center gap-1.5 rounded-[7px] border border-border/80 bg-card px-2.5 shadow-xs"
             : inSideDock
-              ? "h-[26px] flex-row items-center gap-1.5 rounded-[6px] px-2 hover:bg-foreground/10"
-              : "h-[26px] flex-row items-center gap-1.5 rounded-[6px] px-2 hover:bg-accent/70";
+              ? "h-[30px] flex-row items-center gap-1.5 rounded-[7px] px-2.5 hover:bg-foreground/10"
+              : "h-[30px] flex-row items-center gap-1.5 rounded-[7px] px-2.5 hover:bg-accent/70";
 
           if (dockTab.panel === NAVIGATOR_PANEL_ID) {
             return (
-              <View class={`h-[34px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
+              <View class={`h-[40px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
                 <View testID="dock-tab-navigator" class={pillCls}>
                   <Icon name="database" size={12} tone={dockTab.active ? "primary" : "muted-foreground"} />
                   <Text class="text-xs font-medium text-foreground">{t("shell.sidebar_title")}</Text>
@@ -538,7 +548,7 @@ export function AppShell(props: AppShellSlots) {
           }
           if (dockTab.panel === INSPECTOR_PANEL_ID) {
             return (
-              <View class={`h-[34px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
+              <View class={`h-[40px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
                 <View testID="dock-tab-inspector" class={pillCls}>
                   <Icon name="info" size={12} tone={dockTab.active ? "primary" : "muted-foreground"} />
                   <Text class="text-xs font-medium text-foreground">{t("shell.inspector_title")}</Text>
@@ -548,7 +558,7 @@ export function AppShell(props: AppShellSlots) {
           }
           if (dockTab.panel === AI_PANEL_ID) {
             return (
-              <View class={`h-[34px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
+              <View class={`h-[40px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
                 <View testID="dock-tab-ai" class={pillCls}>
                   <Icon name="sparkles" size={12} tone={dockTab.active ? "primary" : "muted-foreground"} />
                   <Text class="text-xs font-medium text-foreground">{t("ai.tab_label")}</Text>
@@ -578,7 +588,7 @@ export function AppShell(props: AppShellSlots) {
             lastTabClickAt = now;
           };
           return (
-            <View class={`h-[34px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
+            <View class={`h-[40px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
               <View
                 testID={`dock-tab-${dockTab.panel}`}
                 class={pillCls}

@@ -7,6 +7,8 @@ import {
   Badge,
   Button,
   ConfirmDialog,
+  DropdownMenu,
+  DropdownMenuItem,
   ErrorBanner,
   Field,
   Icon,
@@ -18,6 +20,7 @@ import {
   SearchInput,
   Spinner,
 } from "../../components";
+import { settings, updateSettings } from "../../stores/settings";
 import { showContextMenu } from "../../lib/contextMenu";
 import { createDebouncedSearch } from "../../lib/debounce";
 import { setDetailsContext } from "../../stores/detailsContext";
@@ -66,6 +69,27 @@ import { buildActiveDatabaseItemsTree } from "./navigatorTreeBuilder";
 import { iconForNode, type NodeMeta, type PendingConfirmAction } from "./navigatorTypes";
 
 type SidebarTab = "items" | "queries" | "history";
+
+/** Allows long snake_case/kebab-case names in the left rail to wrap cleanly at separators without ellipsis. */
+function formatRailLabel(label: string): string {
+  return label.replace(/([_\-/:])/g, "$1\u200b");
+}
+
+/** Formats a left-rail item label from the multi-select database/connection display flags. */
+export function buildDbRailItemLabel(
+  database: string,
+  connectionName: string | undefined,
+  showDatabaseName: boolean,
+  showConnectionName: boolean,
+): string {
+  const parts: string[] = [];
+  if (showDatabaseName && database) parts.push(database);
+  if (showConnectionName) {
+    const name = connectionName || database;
+    if (name) parts.push(name);
+  }
+  return parts.join(":");
+}
 
 /**
  * TablePlus-inspired workspace left sidebar:
@@ -475,10 +499,12 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
               openTabInSession(session, {
                 id: `query-hist-${Date.now()}`,
                 kind: "query",
-                title: t("query.untitled"),
+                title: t("query.tab_title"),
                 connectionId: conn.id,
                 database: entry.database ?? db ?? undefined,
                 initialSql: entry.sql,
+                isDefaultQuery: false,
+                dirty: false,
               });
             }}
             class="gap-1 rounded-md border border-transparent px-2 py-1.5 hover:border-hairline hover:bg-foreground/8"
@@ -537,9 +563,9 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
           <If when={session.openedDatabases().length > 1}>
             <View
               testID="navigator-db-rail"
-              class="w-[62px] shrink-0 border-r border-hairline bg-foreground/[0.03]"
+              class="w-[100px] shrink-0 border-r border-hairline bg-foreground/[0.03]"
             >
-              <Scroll class="flex-1" contentClass="items-center gap-1.5 px-1 py-2">
+              <Scroll class="flex-1" contentClass="items-center gap-1.5 px-1.5 py-2">
                 <If when={isLoadingDbs()}>
                   <View class="py-2">
                     <Spinner size={12} tone="primary" />
@@ -550,6 +576,13 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
                   const isSelectedDb = () =>
                     openedDbKey(session.activeConnectionId() ?? "", currentDb() ?? "") ===
                     opened.key;
+                  const railLabel = () =>
+                    buildDbRailItemLabel(
+                      opened.database,
+                      entryConn?.name,
+                      settings().dbRailShowDatabaseName,
+                      settings().dbRailShowConnectionName,
+                    );
                   const tipLabel = entryConn
                     ? `${opened.database} · ${entryConn.name}`
                     : opened.database;
@@ -574,7 +607,7 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
                         }
                       }}
                       onContextMenu={(e) => openRailItemMenu(opened.key, e.pagePosition)}
-                      class={`w-full items-center gap-1 rounded-lg px-1 py-1.5 ${
+                      class={`w-full items-center gap-1 rounded-lg px-1.5 py-2 ${
                         isSelectedDb() ? "bg-foreground/14" : "hover:bg-foreground/8"
                       }`}
                     >
@@ -583,23 +616,61 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
                         size={16}
                         tone={isSelectedDb() ? "primary" : "muted-foreground"}
                       />
-                      <Text
-                        class={`w-full truncate text-center text-[10px] leading-3 ${
-                          isSelectedDb() ? "font-semibold text-foreground" : "text-muted-foreground"
-                        }`}
-                      >
-                        {opened.database}
-                      </Text>
+                      <If when={railLabel().length > 0}>
+                        <Text
+                          class={`w-full text-center text-[10.5px] leading-[13px] ${
+                            isSelectedDb() ? "font-semibold text-foreground" : "text-muted-foreground"
+                          }`}
+                        >
+                          {formatRailLabel(railLabel())}
+                        </Text>
+                      </If>
                     </BaseButton>
                   );
                 })}
               </Scroll>
+              <View class="h-9 shrink-0 items-center justify-center border-t border-hairline px-1">
+                <DropdownMenu
+                  placement="top"
+                  align="start"
+                  trigger={
+                    <IconButton
+                      testID="navigator-db-rail-display-btn"
+                      icon="sliders"
+                      size="xs"
+                      iconSize={13}
+                      accessibilityLabel={t("navigator.rail_display_options")}
+                      tooltip={t("navigator.rail_display_options")}
+                      onPress={() => {}}
+                    />
+                  }
+                >
+                  <DropdownMenuItem
+                    label={t("navigator.rail_show_database_name")}
+                    checked={settings().dbRailShowDatabaseName}
+                    onSelect={() =>
+                      updateSettings({
+                        dbRailShowDatabaseName: !settings().dbRailShowDatabaseName,
+                      })
+                    }
+                  />
+                  <DropdownMenuItem
+                    label={t("navigator.rail_show_connection_name")}
+                    checked={settings().dbRailShowConnectionName}
+                    onSelect={() =>
+                      updateSettings({
+                        dbRailShowConnectionName: !settings().dbRailShowConnectionName,
+                      })
+                    }
+                  />
+                </DropdownMenu>
+              </View>
             </View>
           </If>
 
           {/* Right main sidebar: Items / Queries / History */}
           <View class="min-w-0 flex-1 bg-transparent">
-            <View class="h-[34px] flex-row items-center gap-0.5 px-2 pt-1">
+            <View class="h-[40px] shrink-0 flex-row items-center gap-1 border-b border-hairline px-2">
               {(
                 [
                   { id: "items", label: () => t("navigator.tab_items") },
@@ -612,7 +683,7 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
                   <BaseButton
                     testID={`navigator-tab-${seg.id}`}
                     onPress={() => activeTab.set(seg.id)}
-                    class={`h-[25px] flex-1 items-center justify-center rounded-[6px] transition-colors duration-120 ${
+                      class={`h-[30px] flex-1 items-center justify-center rounded-[7px] transition-colors duration-120 ${
                       selectedSeg()
                         ? isMac
                           ? "bg-foreground/10"
@@ -724,7 +795,7 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
               {activeTab() === "history" && renderHistoryPane()}
             </View>
 
-            <View class="h-9 flex-row items-center justify-between px-2">
+            <View class="h-9 shrink-0 flex-row items-center justify-between border-t border-hairline px-2">
               <View class="flex-row items-center gap-0.5">
                 <IconButton
                   testID="navigator-add-item"

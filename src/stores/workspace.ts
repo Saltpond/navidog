@@ -3,6 +3,10 @@ import type { DockAreaLayout, DockNode, DockRegion } from "nsh/base";
 import { Window, isAvailable as desktopAvailable } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { hydrateTableFilters } from "../features/table-viewer/filterStore";
+import {
+  hydrateDefaultQuerySqls,
+  pushClosedQueryTab,
+} from "../features/query/queryDraftStore";
 import { animatePanelLayout } from "../theme/motion";
 
 /** Brings an already-open secondary window to the front and focuses it. */
@@ -75,6 +79,8 @@ export interface WorkspaceTab {
   savedQueryName?: string | null;
   /** SQL last written to that file. The draft in `initialSql` can diverge while the tab is dirty. */
   savedSql?: string;
+  /** True for the primary scratchpad SQL tab that persists its SQL per connection/database. */
+  isDefaultQuery?: boolean;
   /** Optional initial or draft SQL for query tabs or object designer tabs. */
   initialSql?: string;
   /** Transient flag: auto-run once on mount if the SQL is classified read-only. */
@@ -135,7 +141,7 @@ export function createDefaultDockLayout(): DockAreaLayout {
   return {
     left: {
       layout: { type: "tabs", id: 10, panels: [NAVIGATOR_PANEL_ID], activeIndex: 0 },
-      size: 276,
+      size: 324,
       open: true,
       collapsible: true,
     },
@@ -518,11 +524,18 @@ function sanitizeLayout(raw: DockAreaLayout, validIds: Set<string>): DockAreaLay
 
 /** Query drafts survive restart. Grid and designer edits do not, so only queries stay dirty. */
 function restoredTab(tab: WorkspaceTab): WorkspaceTab {
-  if (tab.kind !== "query") return { ...tab, dirty: false };
+  if (tab.kind !== "query") {
+    if (tab.kind === "table" && tab.objectName) {
+      return { ...tab, title: tab.objectName, dirty: false };
+    }
+    return { ...tab, dirty: false };
+  }
+  if (!tab.savedQueryName) {
+    return { ...tab, dirty: false };
+  }
   const draft = tab.initialSql ?? "";
-  const dirty = !tab.savedQueryName
-    ? draft.trim().length > 0
-    : typeof tab.savedSql === "string"
+  const dirty =
+    typeof tab.savedSql === "string"
       ? draft !== tab.savedSql
       : Boolean(tab.dirty);
   return { ...tab, dirty };
@@ -536,6 +549,7 @@ export async function hydrateWorkspace(): Promise<void> {
     const [raw] = await Promise.all([
       Storage.getItem(WORKSPACE_STORAGE_KEY),
       hydrateTableFilters(),
+      hydrateDefaultQuerySqls(),
     ]);
     if (!raw) return;
     const parsed = JSON.parse(raw) as Partial<PersistedWorkspace>;
@@ -939,6 +953,22 @@ export function handleWorkspacePanelRemoved(panelId: string): void {
 
 export function closeWorkspaceTab(tabId: string): void {
   if (isDockUtilityPanel(tabId)) return;
+  flushQueryDraftForTab(tabId);
+  const closingTab = tabsById()[tabId];
+  if (
+    closingTab &&
+    closingTab.kind === "query" &&
+    !closingTab.savedQueryName &&
+    !closingTab.isDefaultQuery &&
+    (closingTab.initialSql ?? "").trim().length > 0
+  ) {
+    pushClosedQueryTab({
+      connectionId: closingTab.connectionId,
+      database: closingTab.database,
+      schema: closingTab.schema,
+      sql: closingTab.initialSql ?? "",
+    });
+  }
   withForcedTabClose(tabId, () => {
     const closingWindow = detachedWindows().find((w) => w.tabId === tabId);
     detachedWindows.update((list) =>
@@ -982,12 +1012,15 @@ export function closeAllWorkspaceTabs(): void {
 export function duplicateWorkspaceTab(tabId: string): void {
   const src = tabsById()[tabId];
   if (!src) return;
+  flushQueryDraftForTab(tabId);
+  const latest = tabsById()[tabId] ?? src;
   openWorkspaceTab({
-    ...src,
-    id: `${src.kind}:${Date.now()}`,
+    ...latest,
+    id: `${latest.kind}:${Date.now()}`,
     preview: false,
+    isDefaultQuery: false,
     // Table and designer dirtiness lives in the view, which the copy does not share.
-    dirty: src.kind === "query" ? src.dirty : false,
+    dirty: latest.kind === "query" && Boolean(latest.savedQueryName) ? latest.dirty : false,
   });
 }
 

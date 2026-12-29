@@ -2,10 +2,12 @@ import { batch, signal, type Signal } from "nsh";
 import type { DockAreaLayout, DockNode } from "nsh/base";
 import { Window, isAvailable as desktopAvailable } from "nsh/desktop";
 import { animatePanelLayout } from "../theme/motion";
+import { pushClosedQueryTab } from "../features/query/queryDraftStore";
 import {
   activeTabId as globalActiveTabId,
   createDefaultDockLayout,
   dockLayout as globalDockLayout,
+  flushQueryDraftForTab,
   INSPECTOR_PANEL_ID,
   mainWindowOpen,
   markWindowFocused,
@@ -507,6 +509,22 @@ export function closeTabInSession(session: WorkspaceSession, tabId: string): voi
   if (session.isMain) {
     globalRequestCloseWorkspaceTab(tabId);
     return;
+  }
+  flushQueryDraftForTab(tabId);
+  const closingTab = session.tabsById()[tabId];
+  if (
+    closingTab &&
+    closingTab.kind === "query" &&
+    !closingTab.savedQueryName &&
+    !closingTab.isDefaultQuery &&
+    (closingTab.initialSql ?? "").trim().length > 0
+  ) {
+    pushClosedQueryTab({
+      connectionId: closingTab.connectionId,
+      database: closingTab.database,
+      schema: closingTab.schema,
+      sql: closingTab.initialSql ?? "",
+    });
   }
   session.tabsById.update((m) => {
     if (!(tabId in m)) return m;

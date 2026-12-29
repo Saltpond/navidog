@@ -16,7 +16,7 @@ Navidog pairs Navicat's proven database workbench mental model (navigation tree,
 3. **Zero Redundant Single-Panel Chrome.**
    - Never wrap single-panel sidebars (left Connections navigator, right Inspector) in a `DockArea` dock that forces a redundant single-tab header ("连接" / "信息"). Use a native `<ResizablePanelGroup axis="horizontal">` for the 3-pane split and reserve `DockWorkspace` strictly for the multi-tab/drag-split center document area.
 4. **Snug Document Tabs & Continuous Geometry.**
-   - Never reserve oversized fixed truncation widths (`max-w-44`) on document tabs that leave awkward empty gaps before the close icon; truncate text cleanly (`formatTabLabel`) with a compact `size-4` close button tucked directly beside the label inside a `34px` tab bar (`26px` tab pill).
+   - Never reserve oversized fixed truncation widths (`max-w-44`) on document tabs that leave awkward empty gaps before the close icon; truncate text cleanly (`formatTabLabel`) with a compact close button tucked directly beside the label inside a `40px` tab bar (`30px` tab pill) aligned horizontally with the `40px` left sidebar header strip.
    - Use `borderCurve: "continuous"` on cards, pills, dialogs, and toolbar clusters.
 5. **Translucent Hairlines & Calibrated Neutrals.**
    - Prefer low-opacity RGBA hairlines (`hairline`: `rgba(0,0,0,0.075)` light / `rgba(255,255,255,0.08)` dark) and translucency-aware washes (`secondary`, `muted`, `accent`, `sidebar-accent`) over heavy opaque hex borders.

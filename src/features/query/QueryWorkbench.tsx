@@ -56,10 +56,12 @@ import {
 } from "../../stores/workspace";
 import { QueryBottomPane, type BoundQueryResult, type QueryMessage } from "./QueryBottomPane";
 import { QueryEditorBar } from "./QueryEditorBar";
+import { saveDefaultQuerySql } from "./queryDraftStore";
 import {
   applyQueryRowLimit,
   beautifySql,
   computeCursorLocation,
+  extractSelectionText,
   uglifySql,
 } from "./querySqlHelpers";
 
@@ -172,6 +174,8 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
 
   // Live editor caret coordinates for the TablePlus status readout
   const cursorPos = signal({ line: 1, column: 1, location: 0 });
+  let latestSelectedText = "";
+  const isDefaultScratchpad = Boolean(props.tab.isDefaultQuery && !props.tab.savedQueryName);
 
   // Debounce persisting full draft SQL into `tabsById` so typing never triggers
   // per-keystroke full-workspace JSON serialization or sibling tab re-renders.
@@ -183,12 +187,20 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
       sqlPersistTimer = null;
     }
     const cur = sql();
+    if (isDefaultScratchpad) {
+      const dbKey = selectedDatabase() || currentConn()?.database || null;
+      saveDefaultQuerySql(selectedConnId(), dbKey, cur, true);
+    }
     if (cur !== lastPersistedSql) {
       lastPersistedSql = cur;
       updateWorkspaceTab(props.tab.id, { initialSql: cur });
     }
   };
   const scheduleDraftSqlPersist = () => {
+    if (isDefaultScratchpad) {
+      const dbKey = selectedDatabase() || currentConn()?.database || null;
+      saveDefaultQuerySql(selectedConnId(), dbKey, sql());
+    }
     if (sqlPersistTimer) clearTimeout(sqlPersistTimer);
     sqlPersistTimer = setTimeout(() => {
       sqlPersistTimer = null;
@@ -242,6 +254,8 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   const saveDialogOpen = signal(false);
   const saveDialogName = signal("");
   const saveDialogError = signal<string | null>(null);
+  const saveDialogSqlOverride = signal<string | null>(null);
+  const saveDialogKeepTabUnchanged = signal(false);
 
   // Save Snippet dialog
   const snippetDialogOpen = signal(false);
@@ -656,6 +670,9 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
         database: nextDb || undefined,
         schema: nextSchema || undefined,
       });
+      if (isDefaultScratchpad) {
+        saveDefaultQuerySql(nextCid, nextDb || null, sql());
+      }
     }
   };
 
@@ -670,6 +687,9 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
         database: nextDb || undefined,
         schema: currentDialect() === "postgres" ? (selectedSchema() || undefined) : undefined,
       });
+      if (isDefaultScratchpad) {
+        saveDefaultQuerySql(selectedConnId(), nextDb || null, sql());
+      }
     }
   };
 
@@ -709,30 +729,37 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     const db = selectedDatabase() || currentConn()?.database || "default";
     const sc = effectiveQuerySchema();
     const schemaArg = sc && sc !== db ? sc : null;
+    const keepTabUnchanged = saveDialogKeepTabUnchanged();
+    const content = saveDialogSqlOverride() ?? sql();
     try {
-      const content = sql();
       const saved = nativeApi.saveSavedQuery(connId, db, trimmed, content, schemaArg);
-      savedName.set(saved.name);
-      lastSavedSql.set(content);
-      lastPersistedSql = content;
-      if (sqlPersistTimer) {
-        clearTimeout(sqlPersistTimer);
-        sqlPersistTimer = null;
+      if (!keepTabUnchanged) {
+        savedName.set(saved.name);
+        lastSavedSql.set(content);
+        lastPersistedSql = content;
+        if (sqlPersistTimer) {
+          clearTimeout(sqlPersistTimer);
+          sqlPersistTimer = null;
+        }
+        updateWorkspaceTab(props.tab.id, {
+          title: saved.name,
+          savedQueryName: saved.name,
+          connectionId: selectedConnId(),
+          database: db,
+          schema: schemaArg ?? undefined,
+          initialSql: content,
+          savedSql: content,
+          dirty: false,
+        });
       }
-      updateWorkspaceTab(props.tab.id, {
-        title: saved.name,
-        savedQueryName: saved.name,
-        connectionId: selectedConnId(),
-        database: db,
-        schema: schemaArg ?? undefined,
-        initialSql: content,
-        savedSql: content,
-        dirty: false,
-      });
       refreshSavedQueries(connId, db, schemaArg);
       saveDialogOpen.set(false);
       saveDialogError.set(null);
-      const okMsg = t("query.saved_ok", { name: saved.name });
+      saveDialogSqlOverride.set(null);
+      saveDialogKeepTabUnchanged.set(false);
+      const okMsg = keepTabUnchanged
+        ? t("query.added_to_queries_ok", { name: saved.name })
+        : t("query.saved_ok", { name: saved.name });
       statusInfo.update((prev) => ({ ...prev, message: okMsg }));
       pushMessage("success", okMsg);
     } catch (err) {
@@ -740,13 +767,29 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     }
   };
 
+  const openAddToQueriesDialog = (customSql?: string) => {
+    saveDialogSqlOverride.set(customSql !== undefined ? customSql : null);
+    saveDialogKeepTabUnchanged.set(true);
+    saveDialogName.set("");
+    saveDialogError.set(null);
+    saveDialogOpen.set(true);
+  };
+
   const triggerSave = (forcePrompt = false) => {
     const existing = savedName();
     if (existing && !forcePrompt) {
+      saveDialogSqlOverride.set(null);
+      saveDialogKeepTabUnchanged.set(false);
       saveQueryWithName(existing);
       return;
     }
-    saveDialogName.set(existing ?? "");
+    if (!existing) {
+      openAddToQueriesDialog();
+      return;
+    }
+    saveDialogSqlOverride.set(null);
+    saveDialogKeepTabUnchanged.set(false);
+    saveDialogName.set(existing);
     saveDialogError.set(null);
     saveDialogOpen.set(true);
   };
@@ -794,7 +837,9 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     const next = current.trim().length === 0 ? clean : `${current.trimEnd()}\n\n${clean}`;
     sql.set(next);
     editorRef?.setValue(next);
-    updateWorkspaceTab(props.tab.id, { dirty: true });
+    updateWorkspaceTab(props.tab.id, {
+      dirty: savedName() ? next !== lastSavedSql() : false,
+    });
     scheduleDraftSqlPersist();
   };
 
@@ -946,7 +991,17 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
               }}
               onSelectionChange={({ selections }) => {
                 const primary = selections[selections.length - 1];
-                if (!primary) return;
+                if (!primary) {
+                  latestSelectedText = "";
+                  return;
+                }
+                latestSelectedText = extractSelectionText(
+                  sql(),
+                  primary.anchor.line,
+                  primary.anchor.column,
+                  primary.head.line,
+                  primary.head.column,
+                );
                 const next = computeCursorLocation(sql(), primary.head.line, primary.head.column);
                 const prev = cursorPos();
                 if (
@@ -959,13 +1014,12 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
               }}
               onChange={({ value }) => {
                 sql.set(value);
-                const isDirty = savedName()
-                  ? value !== lastSavedSql()
-                  : value.trim().length > 0;
+                const isDirty = savedName() ? value !== lastSavedSql() : false;
                 updateWorkspaceTab(props.tab.id, { dirty: isDirty });
                 scheduleDraftSqlPersist();
               }}
               onContextMenu={(ev) => {
+                const selectedSnapshot = latestSelectedText.trim();
                 showContextMenu(
                   [
                     {
@@ -985,6 +1039,17 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
                       disabled: running(),
                       onSelect: () => void runExplain(),
                     },
+                    { type: "separator" },
+                    selectedSnapshot.length > 0
+                      ? {
+                          label: t("query.save_selection_to_queries"),
+                          onSelect: () => openAddToQueriesDialog(selectedSnapshot),
+                        }
+                      : {
+                          label: t("query.add_to_queries"),
+                          disabled: sql().trim().length === 0,
+                          onSelect: () => openAddToQueriesDialog(),
+                        },
                     { type: "separator" },
                     {
                       label: t("query.beautify"),
@@ -1096,7 +1161,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
               onRunAll={() => void runSql(true)}
               onCancelRun={cancelRunning}
               onExplain={() => void runExplain()}
-              onAddToQueries={() => triggerSave(false)}
+              onAddToQueries={() => openAddToQueriesDialog()}
               onSaveSqlAs={() => void saveSqlAsFile()}
               onOpenShortcutsSettings={() => openSettings("general")}
               onOpenHistory={() => {
@@ -1188,8 +1253,12 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
       {/* Save local `.sql` query dialog */}
       <ModalDialog
         open={saveDialogOpen()}
-        onClose={() => saveDialogOpen.set(false)}
-        title={t("query.save_query")}
+        onClose={() => {
+          saveDialogOpen.set(false);
+          saveDialogSqlOverride.set(null);
+          saveDialogKeepTabUnchanged.set(false);
+        }}
+        title={saveDialogKeepTabUnchanged() ? t("query.add_to_queries") : t("query.save_query")}
         size="sm"
         footer={
           <View class="flex-row items-center gap-2">
@@ -1197,7 +1266,11 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
               size="sm"
               variant="outline"
               label={t("common.cancel")}
-              onPress={() => saveDialogOpen.set(false)}
+              onPress={() => {
+                saveDialogOpen.set(false);
+                saveDialogSqlOverride.set(null);
+                saveDialogKeepTabUnchanged.set(false);
+              }}
             />
             <Button
               size="sm"

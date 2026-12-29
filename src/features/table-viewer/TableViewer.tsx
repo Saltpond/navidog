@@ -897,11 +897,13 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
     openWorkspaceTab({
       id: `query:table-filter:${Date.now()}`,
       kind: "query",
-      title: `${tableName()}.sql`,
+      title: t("query.tab_title"),
       connectionId: props.tab.connectionId,
       database: props.tab.database ?? conn()?.database ?? undefined,
       schema: props.tab.schema,
       initialSql: sql,
+      isDefaultQuery: false,
+      dirty: false,
     });
   };
 

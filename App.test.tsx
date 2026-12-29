@@ -71,10 +71,21 @@ import {
   applyQueryRowLimit,
   beautifySql,
   computeCursorLocation,
+  extractSelectionText,
   matchesResultSearch,
   replaceResultSearchValue,
   uglifySql,
 } from "./src/features/query/querySqlHelpers";
+import {
+  flushDefaultQuerySqlsPersist,
+  getDefaultQuerySql,
+  hydrateDefaultQuerySqls,
+  popClosedQueryTab,
+  pushClosedQueryTab,
+  resetQueryDraftStoreForTest,
+  saveDefaultQuerySql,
+} from "./src/features/query/queryDraftStore";
+import { buildDbRailItemLabel } from "./src/features/navigator/NavigatorTree";
 
 function assert(cond: unknown, msg: string): void {
   if (!cond) throw new Error(`Assertion failed: ${msg}`);
@@ -532,7 +543,7 @@ test("opens SQL Query Workbench and supports saving local .sql query files", asy
   await app.press("id:query-run-menu");
   await app.waitFor("Add to Queries");
   await app.press("Add to Queries");
-  await app.waitFor("Save Query");
+  await app.waitFor("Add to Queries");
   await app.waitFor("Query Name");
   await app.press("Cancel");
 
@@ -541,29 +552,77 @@ test("opens SQL Query Workbench and supports saving local .sql query files", asy
   await app.waitUntil(() => app.layout("id:query-workbench") === null);
 });
 
-test("asks before closing a query tab with unsaved SQL", async () => {
+test("default SQL query tab uses simple title, closes without prompt, and restores last SQL on reopen", async () => {
   const app = await openMainWorkspace();
   await app.waitFor("id:welcome-surface");
   await app.press("id:titlebar-new-query-btn");
   await app.waitFor("id:query-workbench");
+  await app.waitFor("SQL Query");
   await app.type("id:query-workbench", "select 1");
 
+  // Closing the default SQL query tab should NOT prompt for unsaved changes
   await app.press("label:Close Tab");
-  await app.waitFor("id:unsaved-tab-close");
-  await app.waitUntil(() =>
-    app.texts().some((text) => text.startsWith('Discard Changes to "') && text.endsWith('"?')),
-  );
-  await app.waitFor("Unsaved edits in this tab will be lost.");
-
-  await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("Unsaved edits in this tab will be lost."));
-  assert(app.layout("id:query-workbench") !== null, "cancel keeps the dirty query tab");
-
-  await app.press("label:Close Tab");
-  await app.waitFor("id:unsaved-tab-close");
-  await app.press("Discard Changes");
   await app.waitUntil(() => app.layout("id:query-workbench") === null);
-  assert(!app.shows("Unsaved edits in this tab will be lost."), "discard dialog closes with the tab");
+  assert(!app.shows("Unsaved edits in this tab will be lost."), "scratchpad query closes cleanly");
+
+  // Reopening SQL Query restores the last SQL used in the default tab
+  await app.press("id:titlebar-new-query-btn");
+  await app.waitFor("id:query-workbench");
+  await app.waitFor("SQL Query");
+  await app.waitFor("select 1");
+
+  // Opening a second SQL Query tab creates an independent extra tab
+  await app.press("id:titlebar-new-query-btn");
+  await app.waitUntil(() => app.texts().filter((txt) => txt === "SQL Query").length >= 2);
+});
+
+test("queryDraftStore persists default SQL per scope, recovers closed extra tabs, and extracts selections", async () => {
+  resetQueryDraftStoreForTest();
+  await hydrateDefaultQuerySqls();
+  saveDefaultQuerySql("conn-1", "db_a", "SELECT 1;", true);
+  saveDefaultQuerySql("conn-1", "db_b", "SELECT 2;", true);
+  await flushDefaultQuerySqlsPersist();
+  assert(getDefaultQuerySql("conn-1", "db_a") === "SELECT 1;", "restores default SQL for db_a");
+  assert(getDefaultQuerySql("conn-1", "db_b") === "SELECT 2;", "isolates default SQL per db");
+
+  pushClosedQueryTab({ connectionId: "conn-1", database: "db_a", sql: "   " });
+  assert(popClosedQueryTab() === null, "ignores empty closed extra tabs");
+  pushClosedQueryTab({ connectionId: "conn-1", database: "db_a", sql: "SELECT 99;" });
+  const popped = popClosedQueryTab();
+  assert(popped?.sql === "SELECT 99;", "recovers most recently closed extra query tab");
+  assert(popClosedQueryTab() === null, "recovery stack drains after pop");
+
+  const multiLine = "SELECT id\nFROM users\nWHERE id = 1;";
+  assert(
+    extractSelectionText(multiLine, 0, 7, 1, 10) === "id\nFROM users",
+    "extracts forward multi-line selection accurately",
+  );
+  assert(
+    extractSelectionText(multiLine, 1, 10, 0, 7) === "id\nFROM users",
+    "extracts reverse selection accurately",
+  );
+  assert(
+    extractSelectionText(multiLine, 0, 3, 0, 3) === "",
+    "returns empty string for collapsed caret",
+  );
+  resetQueryDraftStoreForTest();
+
+  assert(
+    buildDbRailItemLabel("ucircle_gti_opp", "opp", true, false) === "ucircle_gti_opp",
+    "shows database name only when only database flag is enabled",
+  );
+  assert(
+    buildDbRailItemLabel("ucircle_gti_opp", "opp", false, true) === "opp",
+    "shows connection name only when only connection flag is enabled",
+  );
+  assert(
+    buildDbRailItemLabel("ucircle_gti_opp", "opp", true, true) === "ucircle_gti_opp:opp",
+    "joins database name and connection name with colon when both flags are enabled",
+  );
+  assert(
+    buildDbRailItemLabel("ucircle_gti_opp", "opp", false, false) === "",
+    "omits label text when both flags are unchecked",
+  );
 });
 
 test("asks before closing a restored query draft that differs from the saved file", async () => {
@@ -1380,6 +1439,8 @@ test("detaches a query tab to a native window, reattaches it, and guards dirty d
         kind: "query",
         title: "Detach Query",
         connectionId: "",
+        savedQueryName: "detach_query",
+        savedSql: "select 1",
         initialSql: "select 42",
         dirty: true,
       },
@@ -1970,6 +2031,7 @@ test("single-clicking sidebar tables opens a replaceable italic preview tab unti
     // Single-clicking alpha opens an unpinned italic preview tab
     await app.press("alpha");
     await app.waitFor(`id:dock-tab-${tabIdFor("alpha")}`);
+    expect(app.texts().some((text) => text.startsWith("alpha@"))).toBe(false);
     expect(app.spanStyle(`id:dock-tab-${tabIdFor("alpha")} >> text:alpha`).italic).toBe(true);
 
     // Single-clicking beta replaces the unpinned alpha preview tab

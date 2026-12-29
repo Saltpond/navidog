@@ -30,6 +30,7 @@ menu:
   close_other_tabs: 关闭其他标签页
   close_all_tabs: 关闭全部标签页
   duplicate_tab: 复制标签页
+  reopen_closed_query: 重新打开已关闭的查询
   detach_tab: 拆分到新窗口
   reattach_tab: 移回主窗口
   settings: 偏好设置…
@@ -317,6 +318,9 @@ navigator:
   tab_items: 对象
   tab_queries: 查询
   tab_history: 历史
+  rail_display_options: 显示选项
+  rail_show_database_name: 显示数据库名称
+  rail_show_connection_name: 显示连接名称
   no_active_connection_title: 暂无活跃连接
   no_active_connection_hint: 打开连接管理窗口以连接到数据库。
   open_connections_cta: 打开连接管理
@@ -530,6 +534,7 @@ grid:
   null_label: "NULL"
 
 query:
+  tab_title: SQL 查询
   untitled: 未命名查询
   run: 运行
   run_current: 运行当前
@@ -551,6 +556,8 @@ query:
   no_limit: 无限制
   limit_rows: "%{count} 行"
   add_to_queries: 添加到查询
+  save_selection_to_queries: 保存选中内容到查询…
+  added_to_queries_ok: "已添加到查询「%{name}」"
   save_sql_as: 另存 SQL 为...
   default_run: 默认运行
   change_shortcuts: 修改快捷键...

@@ -23,6 +23,10 @@ import type { IconName } from "../components";
 import { quickOpenEntries, type QuickObjectEntry } from "../features/command-palette/CommandPalettes";
 import { OBJECT_CATEGORIES } from "../features/navigator/navigatorTypes";
 import {
+  getDefaultQuerySql,
+  popClosedQueryTab,
+} from "../features/query/queryDraftStore";
+import {
   closeConnectionManager,
   closeConnectionDialog,
   closeWorkspaceTab,
@@ -1203,17 +1207,10 @@ export function openTableTab(
   schema?: string | null,
   options?: { preview?: boolean },
 ): void {
-  const connName = getConnectionById(connectionId)?.name;
-  const scopeLabel = schema || database;
-  const title = scopeLabel
-    ? connName
-      ? `${table}@${scopeLabel} (${connName})`
-      : `${table}@${scopeLabel}`
-    : table;
   openTabInSession(getFocusedWorkspaceSession(), {
     id: `table:${connectionId}:${database ?? ""}:${schema ?? ""}:${table}`,
     kind: "table",
-    title,
+    title: table,
     connectionId,
     database: database ?? undefined,
     schema: schema ?? undefined,
@@ -1291,14 +1288,10 @@ export function openMaintenanceTab(
 }
 
 export function formatNewQueryTabTitle(
-  connectionName?: string | null,
-  database?: string | null,
+  _connectionName?: string | null,
+  _database?: string | null,
 ): string {
-  const base = t("menu.new_query");
-  if (database && connectionName) return `${base}@${database} (${connectionName})`;
-  if (database) return `${base}@${database}`;
-  if (connectionName) return `${base} (${connectionName})`;
-  return base;
+  return t("query.tab_title");
 }
 
 export function openRedisBrowserTab(connectionId: string, dbIndex = 0): void {
@@ -1363,6 +1356,12 @@ export function openRedisMonitorTab(connectionId: string): void {
   });
 }
 
+let nextExtraQuerySeq = 1;
+
+export function defaultQueryTabId(connectionId: string, database?: string | null): string {
+  return `query-default:${connectionId || "_local"}:${database ?? ""}`;
+}
+
 export function openQueryTabForConnection(
   connectionId?: string | null,
   database?: string | null,
@@ -1390,15 +1389,52 @@ export function openQueryTabForConnection(
     conn?.dialect === "postgres"
       ? (schema ?? (sameActiveConn ? activeSchema() : null) ?? undefined)
       : undefined;
-  openTabInSession(getFocusedWorkspaceSession(), {
-    id: `query:${Date.now()}`,
+  const session = getFocusedWorkspaceSession();
+  const hasOpenDefaultForScope = Object.values(session.tabsById()).some(
+    (tab) =>
+      tab.kind === "query" &&
+      !tab.savedQueryName &&
+      Boolean(tab.isDefaultQuery) &&
+      tab.connectionId === cid &&
+      (tab.database ?? "") === (db ?? ""),
+  );
+  const shouldBeDefault = initialSql === undefined && !hasOpenDefaultForScope;
+  const resolvedInitialSql = shouldBeDefault
+    ? getDefaultQuerySql(cid, db)
+    : (initialSql ?? "");
+  const id = shouldBeDefault
+    ? defaultQueryTabId(cid, db)
+    : `query:${Date.now()}:${nextExtraQuerySeq++}`;
+
+  openTabInSession(session, {
+    id,
     kind: "query",
     title: formatNewQueryTabTitle(conn?.name, db),
     connectionId: cid,
     database: db,
     schema: sc,
-    initialSql,
+    isDefaultQuery: shouldBeDefault,
+    initialSql: resolvedInitialSql,
+    dirty: false,
   });
+}
+
+/** Reopens the most recently closed non-default SQL tab from the session recovery stack. */
+export function reopenLastClosedQueryTab(): boolean {
+  const snap = popClosedQueryTab();
+  if (!snap) return false;
+  openTabInSession(getFocusedWorkspaceSession(), {
+    id: `query:reopened:${Date.now()}:${nextExtraQuerySeq++}`,
+    kind: "query",
+    title: formatNewQueryTabTitle(),
+    connectionId: snap.connectionId,
+    database: snap.database,
+    schema: snap.schema,
+    isDefaultQuery: false,
+    initialSql: snap.sql,
+    dirty: false,
+  });
+  return true;
 }
 
 export function savedQueryTabId(
