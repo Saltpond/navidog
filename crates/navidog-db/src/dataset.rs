@@ -272,10 +272,7 @@ impl GridDataset {
         false
     }
 
-    /// Commits raw text from an inline editor or drawer into `(row, col)`.
-    /// Keeps SQL `NULL` untouched when the draft remains empty, and refuses to overwrite
-    /// binary `Bytes` cells with plain text.
-    pub fn set_cell_from_input(&mut self, row: usize, col: usize, raw: &str) -> bool {
+    fn set_cell_from_input_raw(&mut self, row: usize, col: usize, raw: &str) -> bool {
         let existing = self.cell(row, col);
         if matches!(existing, Some(CellValue::Bytes(_))) {
             return false;
@@ -288,7 +285,38 @@ impl GridDataset {
             return false;
         }
         let parsed = self.parse_input_for(row, col, raw);
-        self.set_cell_value(row, col, parsed)
+        self.set_cell_value_raw(row, col, parsed)
+    }
+
+    /// Commits raw text from an inline editor or drawer into `(row, col)`.
+    /// Keeps SQL `NULL` untouched when the draft remains empty, and refuses to overwrite
+    /// binary `Bytes` cells with plain text.
+    pub fn set_cell_from_input(&mut self, row: usize, col: usize, raw: &str) -> bool {
+        let snap = self.capture_undo_snapshot();
+        if self.set_cell_from_input_raw(row, col, raw) {
+            self.push_undo_snapshot(snap);
+            return true;
+        }
+        false
+    }
+
+    /// Commits a batch of raw text cell edits as a single undo step (e.g. Replace All),
+    /// avoiding O(n^2) undo snapshot cloning across large replacements.
+    pub fn set_cells_from_input(&mut self, edits: &[(usize, usize, String)]) -> usize {
+        if edits.is_empty() {
+            return 0;
+        }
+        let snap = self.capture_undo_snapshot();
+        let mut modified = 0usize;
+        for (row, col, raw) in edits {
+            if self.set_cell_from_input_raw(*row, *col, raw) {
+                modified += 1;
+            }
+        }
+        if modified > 0 {
+            self.push_undo_snapshot(snap);
+        }
+        modified
     }
 
     fn add_empty_row_raw(&mut self) -> Option<usize> {
@@ -440,8 +468,9 @@ impl GridDataset {
         }
 
         let snap = self.capture_undo_snapshot();
+        let initial_row_count = self.row_count();
         let mut modified = 0usize;
-        for (r_off, line) in trimmed.split('\n').enumerate() {
+        'rows: for (r_off, line) in trimmed.split('\n').enumerate() {
             let target_row = anchor_row + r_off;
             for (c_off, raw) in line.split('\t').enumerate() {
                 let display_col = anchor_col + c_off;
@@ -453,7 +482,7 @@ impl GridDataset {
                 }
                 while target_row >= self.row_count() {
                     if self.add_empty_row_raw().is_none() {
-                        return modified;
+                        break 'rows;
                     }
                 }
                 let val = if treat_null_literal && raw == "NULL" {
@@ -469,7 +498,7 @@ impl GridDataset {
                 }
             }
         }
-        if modified > 0 {
+        if modified > 0 || self.row_count() != initial_row_count {
             self.push_undo_snapshot(snap);
         }
         modified
@@ -1253,5 +1282,52 @@ mod tests {
         assert!(!ds.is_cell_dirty(0, 1));
         assert_eq!(ds.cell(0, 1), Some(&CellValue::Text("Alice".into())));
         assert!(!ds.undo_change());
+    }
+
+    #[test]
+    fn set_cells_from_input_records_single_undo_step_for_batch() {
+        let mut ds = GridDataset::new(
+            sample_cols(),
+            vec![
+                vec![CellValue::Int(1), CellValue::Text("foo".into()), CellValue::Null],
+                vec![CellValue::Int(2), CellValue::Text("foo".into()), CellValue::Null],
+                vec![CellValue::Int(3), CellValue::Text("bar".into()), CellValue::Null],
+            ],
+        );
+        let modified = ds.set_cells_from_input(&[
+            (0, 1, "baz".into()),
+            (1, 1, "baz".into()),
+            (2, 1, "bar".into()), // unchanged
+        ]);
+        assert_eq!(modified, 2);
+        assert_eq!(ds.cell(0, 1), Some(&CellValue::Text("baz".into())));
+        assert_eq!(ds.cell(1, 1), Some(&CellValue::Text("baz".into())));
+        assert_eq!(ds.undo_stack.len(), 1);
+
+        // One undo reverts the entire Replace All batch.
+        assert!(ds.undo_change());
+        assert_eq!(ds.cell(0, 1), Some(&CellValue::Text("foo".into())));
+        assert_eq!(ds.cell(1, 1), Some(&CellValue::Text("foo".into())));
+        assert!(!ds.undo_change());
+    }
+
+    #[test]
+    fn paste_null_into_empty_dataset_records_undo_snapshot() {
+        let cols = vec![ResultColumn {
+            name: "val".into(),
+            data_type: "text".into(),
+            primary_key: false,
+            foreign_key: false,
+            nullable: true,
+            comment: None,
+        }];
+        let mut ds = GridDataset::new(cols, vec![]);
+        let modified = ds.apply_tsv_paste("NULL", 0, 0, &[0], true);
+        assert_eq!(modified, 0);
+        assert_eq!(ds.row_count(), 1);
+        assert_eq!(ds.cell(0, 0), Some(&CellValue::Null));
+
+        assert!(ds.undo_change());
+        assert_eq!(ds.row_count(), 0);
     }
 }

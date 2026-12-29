@@ -24,7 +24,7 @@ use navidog_db::{
     CellValue, ConnectSecrets, DatabaseInfo, DatasetCellDetail, DatasetRowSnapshot, DatasetStats,
     Driver, GridDataset, MaintenanceAction, MaintenanceOutput, ObjectKind, ObjectSummary,
     ResultColumn, RowChange, SchemaInfo, Session, TableMetadata, TableReadRequest,
-    build_row_change_sql, get_dataset, insert_dataset, remove_dataset,
+    build_row_change_sql, get_dataset, insert_dataset, quote_table, remove_dataset,
 };
 use navidog_mysql::MySqlDriver;
 use navidog_postgres::PostgresDriver;
@@ -1387,7 +1387,7 @@ impl NavidogDb {
                     "table-edit",
                     stmts.join(";\n"),
                     elapsed_ms,
-                    Some(stmts.len() as u64),
+                    None,
                     None,
                 ),
                 Err(err) => record_command_log(
@@ -1439,7 +1439,7 @@ impl NavidogDb {
                         "table-edit",
                         executed.join(";\n"),
                         elapsed_ms,
-                        Some(executed.len() as u64),
+                        None,
                         None,
                     );
                     // Fold committed changes into base_rows immediately so a subsequent refresh
@@ -1915,6 +1915,13 @@ impl NavidogDb {
         let obj_kind = kind;
         run_bg(async move {
             let start = Instant::now();
+            let logged_sql = format_drop_object_sql(
+                dialect,
+                database.as_deref(),
+                schema.as_deref(),
+                obj_kind,
+                &name,
+            );
             let res = session
                 .drop_object(database.as_deref(), schema.as_deref(), obj_kind, &name)
                 .await
@@ -1925,7 +1932,7 @@ impl NavidogDb {
                 database,
                 dialect,
                 "ddl",
-                format!("DROP {obj_kind:?} {name}"),
+                logged_sql,
                 start.elapsed().as_millis() as u64,
                 None,
                 res.as_ref().err().cloned(),
@@ -2000,6 +2007,12 @@ impl NavidogDb {
         let (_, conn_name, dialect, session) = get_active(&connection_id)?;
         run_bg(async move {
             let start = Instant::now();
+            let logged_sql = format_truncate_table_sql(
+                dialect,
+                database.as_deref(),
+                schema.as_deref(),
+                &table,
+            );
             let res = session
                 .truncate_table(database.as_deref(), schema.as_deref(), &table)
                 .await
@@ -2010,7 +2023,7 @@ impl NavidogDb {
                 database,
                 dialect,
                 "ddl",
-                format!("TRUNCATE TABLE {table}"),
+                logged_sql,
                 start.elapsed().as_millis() as u64,
                 None,
                 res.as_ref().err().cloned(),
@@ -2030,6 +2043,12 @@ impl NavidogDb {
         let (_, conn_name, dialect, session) = get_active(&connection_id)?;
         run_bg(async move {
             let start = Instant::now();
+            let logged_sql = format_empty_table_sql(
+                dialect,
+                database.as_deref(),
+                schema.as_deref(),
+                &table,
+            );
             let res = session
                 .empty_table(database.as_deref(), schema.as_deref(), &table)
                 .await
@@ -2040,7 +2059,7 @@ impl NavidogDb {
                 database,
                 dialect,
                 "ddl",
-                format!("DELETE FROM {table}"),
+                logged_sql,
                 start.elapsed().as_millis() as u64,
                 None,
                 res.as_ref().err().cloned(),
@@ -2049,6 +2068,72 @@ impl NavidogDb {
         })
         .await
     }
+}
+
+fn qualify_ddl_target(
+    dialect: Dialect,
+    database: Option<&str>,
+    schema: Option<&str>,
+    name: &str,
+) -> String {
+    let scope = match dialect {
+        Dialect::Postgres => Some(schema.filter(|s| !s.is_empty()).unwrap_or("public")),
+        Dialect::MySql | Dialect::MariaDb | Dialect::Sqlite | Dialect::Redis => {
+            schema.or(database).filter(|s| !s.is_empty())
+        }
+    };
+    quote_table(dialect, scope, name)
+}
+
+fn format_drop_object_sql(
+    dialect: Dialect,
+    database: Option<&str>,
+    schema: Option<&str>,
+    kind: ObjectKind,
+    name: &str,
+) -> String {
+    let target = qualify_ddl_target(dialect, database, schema, name);
+    let kw = match kind {
+        ObjectKind::Table => "TABLE",
+        ObjectKind::View => "VIEW",
+        ObjectKind::Function => "FUNCTION",
+        ObjectKind::Procedure => "PROCEDURE",
+        ObjectKind::Trigger => "TRIGGER",
+        ObjectKind::Event => "EVENT",
+    };
+    format!("DROP {kw} IF EXISTS {target};")
+}
+
+fn format_truncate_table_sql(
+    dialect: Dialect,
+    database: Option<&str>,
+    schema: Option<&str>,
+    table: &str,
+) -> String {
+    let target = qualify_ddl_target(dialect, database, schema, table);
+    if dialect == Dialect::Sqlite {
+        format!("DELETE FROM {target};")
+    } else {
+        format!("TRUNCATE TABLE {target};")
+    }
+}
+
+fn format_empty_table_sql(
+    dialect: Dialect,
+    database: Option<&str>,
+    schema: Option<&str>,
+    table: &str,
+) -> String {
+    let target = qualify_ddl_target(dialect, database, schema, table);
+    format!("DELETE FROM {target};")
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsObject)]
+#[serde(rename_all = "camelCase")]
+pub struct DatasetCellInput {
+    pub row: u32,
+    pub col: u32,
+    pub text: String,
 }
 
 /// In-process tabular dataset operations (on-demand cell/row inspection, staged mutations,
@@ -2143,6 +2228,24 @@ impl NavidogDataset {
             .write()
             .map_err(|_| "dataset lock poisoned".to_owned())?;
         guard.set_cell_from_input(row as usize, col as usize, &text);
+        Ok(guard.stats())
+    }
+
+    /// Commits a batch of raw text cell inputs as a single undo step and returns `DatasetStats`.
+    pub fn set_cells_input(
+        dataset_id: u64,
+        edits: Vec<DatasetCellInput>,
+    ) -> Result<DatasetStats, String> {
+        let ds = get_dataset(dataset_id)
+            .ok_or_else(|| format!("dataset {dataset_id} not found"))?;
+        let batch: Vec<(usize, usize, String)> = edits
+            .into_iter()
+            .map(|e| (e.row as usize, e.col as usize, e.text))
+            .collect();
+        let mut guard = ds
+            .write()
+            .map_err(|_| "dataset lock poisoned".to_owned())?;
+        guard.set_cells_from_input(&batch);
         Ok(guard.stats())
     }
 
@@ -3126,5 +3229,37 @@ mod tests {
             Some("{\"ok\":1}")
         );
         assert_eq!(take_reload_snapshot_inner("tok-a"), None);
+    }
+
+    #[test]
+    fn formats_dialect_qualified_ddl_log_sql() {
+        assert_eq!(
+            format_drop_object_sql(
+                Dialect::Postgres,
+                Some("app"),
+                Some("archive"),
+                ObjectKind::Table,
+                "orders"
+            ),
+            "DROP TABLE IF EXISTS \"archive\".\"orders\";"
+        );
+        assert_eq!(
+            format_drop_object_sql(
+                Dialect::Postgres,
+                Some("app"),
+                None,
+                ObjectKind::View,
+                "v_orders"
+            ),
+            "DROP VIEW IF EXISTS \"public\".\"v_orders\";"
+        );
+        assert_eq!(
+            format_truncate_table_sql(Dialect::Sqlite, Some("main"), None, "events"),
+            "DELETE FROM \"main\".\"events\";"
+        );
+        assert_eq!(
+            format_truncate_table_sql(Dialect::MySql, Some("shop"), None, "orders"),
+            "TRUNCATE TABLE `shop`.`orders`;"
+        );
     }
 }

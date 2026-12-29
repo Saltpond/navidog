@@ -371,6 +371,12 @@ export const nativeApi = {
   setDatasetCellInput(datasetId: number, row: number, col: number, text: string): DatasetStats {
     return NavidogDataset.setCellInput(datasetId, row, col, text);
   },
+  setDatasetCellsInput(
+    datasetId: number,
+    edits: Array<{ row: number; col: number; text: string }>,
+  ): DatasetStats {
+    return NavidogDataset.setCellsInput(datasetId, edits);
+  },
   addDatasetRow(datasetId: number): DatasetStats {
     return NavidogDataset.addRow(datasetId);
   },

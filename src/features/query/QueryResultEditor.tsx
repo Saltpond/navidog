@@ -175,7 +175,7 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
     if (!canEdit() || dsId == null) return;
     const list = searchMatches();
     if (list.length === 0) return;
-    let latest: DatasetMutationSummary | null = null;
+    const edits: Array<{ row: number; col: number; text: string }> = [];
     for (const hit of list) {
       const detail = nativeApi.getDatasetCellDetail(dsId, hit.row, hit.col);
       if (!detail) continue;
@@ -187,10 +187,12 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
         searchMatchCase(),
       );
       if (nextVal !== detail.text) {
-        latest = nativeApi.setDatasetCellInput(dsId, hit.row, hit.col, nextVal);
+        edits.push({ row: hit.row, col: hit.col, text: nextVal });
       }
     }
-    if (latest) applyMutationStats(latest);
+    if (edits.length > 0) {
+      applyMutationStats(nativeApi.setDatasetCellsInput(dsId, edits));
+    }
   };
 
   const applyMutationStats = (stats: DatasetMutationSummary) => {

@@ -93,13 +93,18 @@ impl Driver for MySqlDriver {
         let opts = build_mysql_opts(config, secrets, host, port);
 
         let pool = Pool::new(opts);
-        // Verify connectivity eagerly so test-connection reports errors immediately.
+        // Verify connectivity eagerly and detect MariaDB so metadata queries can use server-specific joins.
         let mut conn = pool.get_conn().await.context("MySQL connection failed")?;
-        let _: Option<i64> = conn.query_first("SELECT 1").await?;
+        let ver: Option<String> = conn.query_first("SELECT VERSION()").await?;
+        let is_mariadb = dialect == Dialect::MariaDb
+            || ver
+                .as_deref()
+                .is_some_and(|v| v.to_ascii_lowercase().contains("mariadb"));
         drop(conn);
 
         Ok(Box::new(MySqlSession {
             dialect,
+            is_mariadb,
             pool,
             default_database: config.database.clone(),
             pinned_tx_conn: Arc::new(Mutex::new(None)),
@@ -110,10 +115,34 @@ impl Driver for MySqlDriver {
 
 pub struct MySqlSession {
     dialect: Dialect,
+    is_mariadb: bool,
     pool: Pool,
     default_database: Option<String>,
     pinned_tx_conn: Arc<Mutex<Option<Conn>>>,
     _tunnel: Option<SshTunnel>,
+}
+
+fn check_constraints_query(is_mariadb: bool) -> &'static str {
+    if is_mariadb {
+        // MariaDB allows identical CHECK names on different tables and exposes cc.TABLE_NAME.
+        "SELECT tc.CONSTRAINT_NAME, cc.CHECK_CLAUSE \
+         FROM information_schema.TABLE_CONSTRAINTS tc \
+         JOIN information_schema.CHECK_CONSTRAINTS cc \
+           ON tc.CONSTRAINT_SCHEMA = cc.CONSTRAINT_SCHEMA \
+          AND tc.TABLE_NAME = cc.TABLE_NAME \
+          AND tc.CONSTRAINT_NAME = cc.CONSTRAINT_NAME \
+         WHERE tc.TABLE_SCHEMA = ? AND tc.TABLE_NAME = ? AND tc.CONSTRAINT_TYPE = 'CHECK' \
+         ORDER BY tc.CONSTRAINT_NAME"
+    } else {
+        // MySQL 8.0.16+ scopes CHECK names per schema and omits TABLE_NAME from CHECK_CONSTRAINTS.
+        "SELECT tc.CONSTRAINT_NAME, cc.CHECK_CLAUSE \
+         FROM information_schema.TABLE_CONSTRAINTS tc \
+         JOIN information_schema.CHECK_CONSTRAINTS cc \
+           ON tc.CONSTRAINT_SCHEMA = cc.CONSTRAINT_SCHEMA \
+          AND tc.CONSTRAINT_NAME = cc.CONSTRAINT_NAME \
+         WHERE tc.TABLE_SCHEMA = ? AND tc.TABLE_NAME = ? AND tc.CONSTRAINT_TYPE = 'CHECK' \
+         ORDER BY tc.CONSTRAINT_NAME"
+    }
 }
 
 impl MySqlSession {
@@ -688,18 +717,10 @@ impl Session for MySqlSession {
             })
             .collect();
 
-        // MySQL 8.0.16+ exposes CHECK_CONSTRAINTS; gracefully fall back to empty on older servers.
+        // MySQL 8.0.16+ / MariaDB 10.2+ expose CHECK_CONSTRAINTS; gracefully fall back on older servers.
         let checks: Vec<CheckConstraintInfo> = guard
             .conn_mut()
-            .exec::<(String, String), _, _>(
-                "SELECT tc.CONSTRAINT_NAME, cc.CHECK_CLAUSE \
-                 FROM information_schema.TABLE_CONSTRAINTS tc \
-                 JOIN information_schema.CHECK_CONSTRAINTS cc \
-                   ON tc.CONSTRAINT_SCHEMA = cc.CONSTRAINT_SCHEMA AND tc.CONSTRAINT_NAME = cc.CONSTRAINT_NAME \
-                 WHERE tc.TABLE_SCHEMA = ? AND tc.TABLE_NAME = ? AND tc.CONSTRAINT_TYPE = 'CHECK' \
-                 ORDER BY tc.CONSTRAINT_NAME",
-                (&db, table),
-            )
+            .exec::<(String, String), _, _>(check_constraints_query(self.is_mariadb), (&db, table))
             .await
             .unwrap_or_default()
             .into_iter()
@@ -1362,5 +1383,13 @@ mod tests {
         assert!(session.ping().await.is_ok());
         let dbs = session.list_databases().await.unwrap();
         assert!(dbs.iter().any(|d| d.name == "navidog_test"));
+    }
+
+    #[test]
+    fn check_constraints_query_scopes_table_name_only_for_mariadb() {
+        let mariadb_sql = check_constraints_query(true);
+        assert!(mariadb_sql.contains("tc.TABLE_NAME = cc.TABLE_NAME"));
+        let mysql_sql = check_constraints_query(false);
+        assert!(!mysql_sql.contains("cc.TABLE_NAME"));
     }
 }
