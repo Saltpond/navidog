@@ -8,6 +8,7 @@ import {
 import { nativeApi } from "../lib/native";
 
 export type LanguageMode = "system" | "en" | "zh-CN";
+export type UiStyle = "tableplus" | "navicat";
 export type UpdateChannel = "stable" | "nightly";
 export type StartupBehavior = "connection-manager" | "restore-last-connection";
 export type QueryDefaultRunMode = "current" | "all";
@@ -18,6 +19,7 @@ export type SqlIndentType = "standard" | "tabular-left" | "tabular-right";
 export interface AppSettings {
   appearance: AppearanceMode;
   accent: AccentPreset;
+  uiStyle: UiStyle;
   language: LanguageMode;
   startupBehavior: StartupBehavior;
   pageSize: number;
@@ -41,6 +43,7 @@ const STORAGE_KEY = "navidog.settings.v1";
 export const DEFAULT_SETTINGS: AppSettings = {
   appearance: "system",
   accent: "blue",
+  uiStyle: "tableplus",
   language: "system",
   startupBehavior: "connection-manager",
   pageSize: 1000,

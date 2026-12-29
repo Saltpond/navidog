@@ -18,6 +18,7 @@ import {
   nativeApi,
 } from "../../../lib/native";
 import {
+  connectToConnection,
   createDefaultConnection,
   getConnectionById,
   groups,
@@ -31,6 +32,7 @@ import {
   connectionDialogState,
   markWindowFocused,
 } from "../../../stores/workspace";
+import { settings } from "../../../stores/settings";
 import {
   allocateWorkspaceForConnectionManagerWithMeta,
   closeExtraWorkspaceSession,
@@ -213,7 +215,14 @@ export function ConnectionDialog() {
       const saved = saveConnectionConfig(cur, dbPassword() || null, sshSecret() || null);
       closeConnectionDialog();
       if (!isEditing && (saved.dialect === "sqlite" || saved.savePassword)) {
-        if (targetSessionId) {
+        if (settings().uiStyle === "navicat") {
+          void connectToConnection(
+            saved.id,
+            dbPassword() || null,
+            sshSecret() || null,
+            { updateActive: true },
+          );
+        } else if (targetSessionId) {
           const targetSession = getWorkspaceSession(targetSessionId);
           void openConnectionInSession(
             targetSession,

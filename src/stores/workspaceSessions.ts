@@ -3,19 +3,24 @@ import type { DockAreaLayout, DockNode } from "nsh/base";
 import { Window, isAvailable as desktopAvailable } from "nsh/desktop";
 import { animatePanelLayout } from "../theme/motion";
 import { pushClosedQueryTab } from "../features/shared/query/queryDraftStore";
+import { updateSettings, type UiStyle } from "./settings";
 import {
   activeTabId as globalActiveTabId,
+  closeConnectionManager,
   createDefaultDockLayout,
   dockLayout as globalDockLayout,
+  ensureObjectsHomeTabInMain,
   flushQueryDraftForTab,
   getQueryBridge,
   INSPECTOR_PANEL_ID,
   mainWindowOpen,
   markWindowFocused,
+  openConnectionManager,
   openMainWindow,
   openWorkspaceTab as globalOpenWorkspaceTab,
   pinWorkspaceTab as globalPinWorkspaceTab,
   registerExtraSessionWorkspaceBridge,
+  removeObjectsHomeTabFromMain,
   requestCloseWorkspaceTab as globalRequestCloseWorkspaceTab,
   requestGuardedDirtyAction,
   scheduleWorkspacePersist,
@@ -855,6 +860,53 @@ export function setActiveTabInSession(session: WorkspaceSession, panelId: string
   session.activeTabId.set(panelId);
   if (session.isMain) {
     scheduleWorkspacePersist();
+  }
+}
+
+/**
+ * Instant hot-switch between `"tableplus"` and `"navicat"` workspace styles without
+ * disconnecting any active database sessions:
+ * - Switching to Navicat closes the Connection Manager, opens/focuses the main window,
+ *   restores the pinned Objects home tab, and closes clean extra workspace windows
+ *   (keeping any extra window that still holds unsaved edits).
+ * - Switching to TablePlus removes the Objects home tab, registers the current active
+ *   database in the TablePlus DB rail if present, and opens Connection Manager on desktop
+ *   only when no workspace connection or tab is open.
+ */
+export function switchUiStyle(next: UiStyle): void {
+  updateSettings({ uiStyle: next });
+  if (next === "navicat") {
+    closeConnectionManager();
+    openMainWindow();
+    markWorkspaceFocused("main");
+    ensureObjectsHomeTabInMain();
+    for (const session of [...extraWorkspaceSessions()]) {
+      const dirtyTabs = collectDirtyTabs(collectAllTabsInSession(session));
+      if (dirtyTabs.length === 0) {
+        closeExtraWorkspaceSession(session.windowId);
+      }
+    }
+    return;
+  }
+
+  removeObjectsHomeTabFromMain();
+  const cid = mainWorkspaceSession.activeConnectionId();
+  const db = mainWorkspaceSession.activeDatabase();
+  if (cid && db) {
+    const key = openedDbKey(cid, db);
+    addOpenedDatabaseToSession(mainWorkspaceSession, {
+      connectionId: cid,
+      database: db,
+      schema: mainWorkspaceSession.activeSchema(),
+    });
+    mainWorkspaceSession.activeDbKey = key;
+  }
+  const hasWork =
+    Boolean(cid) ||
+    Object.keys(mainWorkspaceSession.tabsById()).length > 0 ||
+    extraWorkspaceSessions().length > 0;
+  if (!hasWork && desktopAvailable) {
+    openConnectionManager();
   }
 }
 

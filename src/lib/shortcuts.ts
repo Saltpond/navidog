@@ -3,6 +3,7 @@ import { isAvailable as desktopAvailable, Menu } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { runUpdateCheck } from "../stores/updater";
 import { getObjectDetailsStagedChanges, getTabStagedChanges } from "../stores/activeChanges";
+import { settings } from "../stores/settings";
 import {
   commandPaletteOpen,
   commandLoggerOpen,
@@ -191,7 +192,13 @@ export function bindGlobalShortcuts(): () => void {
     {
       [SHORTCUTS.commandPalette]: () => commandPaletteOpen.update((v) => !v),
       [SHORTCUTS.quickOpen]: () => quickOpenOpen.update((v) => !v),
-      [SHORTCUTS.connectionManager]: () => openConnectionManager(),
+      [SHORTCUTS.connectionManager]: () => {
+        if (settings().uiStyle === "navicat") {
+          openNewConnectionDialog();
+        } else {
+          openConnectionManager();
+        }
+      },
       [SHORTCUTS.newConnection]: () => openNewConnectionDialog(),
       [SHORTCUTS.newQuery]: () => triggerNewQuery(),
       [SHORTCUTS.toggleSidebar]: () => toggleSidebarInSession(getFocusedWorkspaceSession()),
@@ -277,14 +284,21 @@ export function bindDesktopMenu(): void {
       {
         label: t("menu.file"),
         submenu: [
-          {
-            label: t("menu.connection_manager"),
-            shortcut: SHORTCUTS.connectionManager,
-            onSelect: () => openConnectionManager(),
-          },
+          ...(settings().uiStyle === "tableplus"
+            ? [
+                {
+                  label: t("menu.connection_manager"),
+                  shortcut: SHORTCUTS.connectionManager,
+                  onSelect: () => openConnectionManager(),
+                },
+              ]
+            : []),
           {
             label: t("menu.new_connection"),
-            shortcut: SHORTCUTS.newConnection,
+            shortcut:
+              settings().uiStyle === "navicat"
+                ? SHORTCUTS.connectionManager
+                : SHORTCUTS.newConnection,
             onSelect: () => openNewConnectionDialog(),
           },
           {

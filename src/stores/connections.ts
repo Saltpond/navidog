@@ -31,6 +31,7 @@ import {
   closeConnectionDialog,
   closeWorkspaceTab,
   connectionDialogState,
+  focusObjectsTab,
   openEditConnectionDialog as openEditConnDialog,
   openInspector,
   resolveActiveParentWindowId,
@@ -1362,6 +1363,19 @@ export async function ensureInspectorDdlLoaded(): Promise<void> {
       t ? { ...t, ddlLoading: false, ddlFailed: true } : null,
     );
   }
+}
+
+/** Switches the Navicat Objects home tab to the given connection/database/schema and category. */
+export function openObjectListTab(
+  connectionId: string,
+  database?: string | null,
+  schema?: string | null,
+  kind: ObjectKind = "table",
+): void {
+  setActiveConnectionId(connectionId);
+  if (database !== undefined) activeDatabase.set(database);
+  if (schema !== undefined) activeSchema.set(schema);
+  focusObjectsTab(kind);
 }
 
 export function openTableTab(

@@ -24,7 +24,9 @@ import {
   updateSettings,
   type LanguageMode,
   type StartupBehavior,
+  type UiStyle,
 } from "../../../stores/settings";
+import { switchUiStyle } from "../../../stores/workspaceSessions";
 import {
   markWindowFocused,
   resetDockLayout,
@@ -237,6 +239,36 @@ export function SettingsDialog() {
                       })}
                     </View>
                   </SettingsItem>
+                  <SettingsItem
+                    label={t("settings.ui_style")}
+                    description={t("settings.ui_style_desc")}
+                  >
+                    <View class="flex-row gap-1.5">
+                      {(
+                        [
+                          {
+                            id: "tableplus",
+                            label: t("settings.ui_style_tableplus"),
+                            icon: "columns",
+                          },
+                          {
+                            id: "navicat",
+                            label: t("settings.ui_style_navicat"),
+                            icon: "layers",
+                          },
+                        ] as { id: UiStyle; label: string; icon: IconName }[]
+                      ).map((opt) => (
+                        <Button
+                          testID={`settings-ui-style-${opt.id}`}
+                          variant={settings().uiStyle === opt.id ? "primary" : "outline"}
+                          size="xs"
+                          icon={opt.icon}
+                          label={opt.label}
+                          onPress={() => switchUiStyle(opt.id)}
+                        />
+                      ))}
+                    </View>
+                  </SettingsItem>
                 </SettingsGroup>
 
                 <SettingsGroup title={t("settings.language")}>
@@ -258,36 +290,38 @@ export function SettingsDialog() {
                   </SettingsItem>
                 </SettingsGroup>
 
-                <SettingsGroup title={t("settings.startup")}>
-                  <SettingsItem
-                    label={t("settings.startup_behavior")}
-                    description={t("settings.startup_behavior_desc")}
-                    first
-                  >
-                    <View class="w-52">
-                      <Select
-                        testID="settings-startup-behavior"
-                        accessibilityLabel={t("settings.startup_behavior")}
-                        value={settings().startupBehavior}
-                        onChange={(v: string | null) =>
-                          updateSettings({
-                            startupBehavior: (v ?? "connection-manager") as StartupBehavior,
-                          })
-                        }
-                        options={[
-                          {
-                            value: "connection-manager",
-                            label: t("settings.startup_connection_manager"),
-                          },
-                          {
-                            value: "restore-last-connection",
-                            label: t("settings.startup_restore_last"),
-                          },
-                        ]}
-                      />
-                    </View>
-                  </SettingsItem>
-                </SettingsGroup>
+                {settings().uiStyle === "tableplus" && (
+                  <SettingsGroup title={t("settings.startup")}>
+                    <SettingsItem
+                      label={t("settings.startup_behavior")}
+                      description={t("settings.startup_behavior_desc")}
+                      first
+                    >
+                      <View class="w-52">
+                        <Select
+                          testID="settings-startup-behavior"
+                          accessibilityLabel={t("settings.startup_behavior")}
+                          value={settings().startupBehavior}
+                          onChange={(v: string | null) =>
+                            updateSettings({
+                              startupBehavior: (v ?? "connection-manager") as StartupBehavior,
+                            })
+                          }
+                          options={[
+                            {
+                              value: "connection-manager",
+                              label: t("settings.startup_connection_manager"),
+                            },
+                            {
+                              value: "restore-last-connection",
+                              label: t("settings.startup_restore_last"),
+                            },
+                          ]}
+                        />
+                      </View>
+                    </SettingsItem>
+                  </SettingsGroup>
+                )}
 
                 <SettingsGroup title={t("settings.workspace_layout")}>
                   <SettingsItem

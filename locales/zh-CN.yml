@@ -88,6 +88,7 @@ common:
 
 shell:
   sidebar_title: 连接
+  objects_tab: 对象
   inspector_title: 详情
   no_tabs_title: 暂无打开的标签页
   no_tabs_hint: 在左侧双击任意数据表打开，或按 %{shortcut} 快速跳转到数据库对象。
@@ -153,7 +154,11 @@ settings:
   accent_graphite: 石墨灰
   accent_emerald: 翡翠绿
   accent_crimson: 绯红
-  accent_amber: 琥珀黄
+  accent_amber: 琥珀
+  ui_style: 界面风格
+  ui_style_desc: 在 TablePlus 风格与经典 Navicat 风格之间即时切换
+  ui_style_tableplus: TablePlus
+  ui_style_navicat: Navicat黄
   language: 界面语言
   language_system: 跟随系统
   language_en: English

@@ -88,6 +88,7 @@ common:
 
 shell:
   sidebar_title: Connections
+  objects_tab: Objects
   inspector_title: Details
   no_tabs_title: No open editors
   no_tabs_hint: Double-click a table in the sidebar, or press %{shortcut} to jump to any object.
@@ -154,6 +155,10 @@ settings:
   accent_emerald: Emerald
   accent_crimson: Crimson
   accent_amber: Amber
+  ui_style: Workspace Style
+  ui_style_desc: Switch between TablePlus-style and classic Navicat-style workspace layout
+  ui_style_tableplus: TablePlus
+  ui_style_navicat: Navicat
   language: Language
   language_system: Follow System
   language_en: English

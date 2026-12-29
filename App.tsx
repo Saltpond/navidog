@@ -1,24 +1,26 @@
 import { cleanup, mount, platform } from "nsh";
 import { Application, Window, isAvailable as desktopAvailable } from "nsh/desktop";
-import { AppShell } from "./src/features/tableplus/shell/TablePlusAppShell";
-import { ConnectionManagerWindow } from "./src/features/tableplus/connections/ConnectionManagerWindow";
+import { NavicatAppShell } from "./src/features/navicat/shell/NavicatAppShell";
 import {
   ConnectionDialog,
   MasterUnlockDialog,
   PasswordPromptDialog,
 } from "./src/features/shared/connections/ConnectionDialog";
 import { SettingsDialog } from "./src/features/shared/settings/SettingsDialog";
+import { ConnectionManagerWindow } from "./src/features/tableplus/connections/ConnectionManagerWindow";
+import { TablePlusAppShell } from "./src/features/tableplus/shell/TablePlusAppShell";
 import {
   closeConnectionManager,
   connectionManagerOpen,
+  ensureObjectsHomeTabInMain,
   hydrateWorkspace,
   mainWindowOpen,
   openConnectionManager,
   openMainWindow,
+  removeObjectsHomeTabFromMain,
   syncActiveTabToMainDock,
 } from "./src/stores/workspace";
 import {
-  closeExtraWorkspaceSession,
   extraWorkspaceSessions,
   mainWorkspaceSession,
   markWorkspaceFocused,
@@ -60,6 +62,15 @@ function Root() {
       if (await restoreInProcessReloadState()) {
         return;
       }
+
+      if (settings().uiStyle === "navicat") {
+        ensureObjectsHomeTabInMain();
+        closeConnectionManager();
+        openMainWindow();
+        return;
+      }
+
+      removeObjectsHomeTabFromMain();
       const behavior = settings().startupBehavior;
       if (behavior === "restore-last-connection") {
         const lastId = getLastConnectedId();
@@ -85,6 +96,10 @@ function Root() {
   if (desktopAvailable) {
     // macOS keeps the Dock icon after the last window closes and asks the app to show itself again.
     const stop = Application.on("reopen", () => {
+      if (settings().uiStyle === "navicat") {
+        openMainWindow();
+        return;
+      }
       if (mainWindowOpen()) {
         openMainWindow();
       } else if (extraWorkspaceSessions().length > 0) {
@@ -135,7 +150,12 @@ function Root() {
         backdrop={platform.os === "macos" ? "sidebar" : "none"}
         minSize={{ width: 960, height: 620 }}
       >
-        <AppShell session={mainWorkspaceSession} />
+        <If
+          when={settings().uiStyle === "navicat"}
+          else={<TablePlusAppShell session={mainWorkspaceSession} />}
+        >
+          <NavicatAppShell />
+        </If>
       </Window>
       <Each of={extraWorkspaceSessions()} key={(s) => s.windowId}>
         {(session) => (
@@ -161,11 +181,13 @@ function Root() {
             backdrop={platform.os === "macos" ? "sidebar" : "none"}
             minSize={{ width: 960, height: 620 }}
           >
-            <AppShell session={session()} />
+            <TablePlusAppShell session={session()} />
           </Window>
         )}
       </Each>
-      <ConnectionManagerWindow />
+      <If when={settings().uiStyle === "tableplus"}>
+        <ConnectionManagerWindow />
+      </If>
       <SettingsDialog />
       <ConnectionDialog />
       <PasswordPromptDialog />

@@ -7,6 +7,7 @@ import {
   hydrateDefaultQuerySqls,
   pushClosedQueryTab,
 } from "../features/shared/query/queryDraftStore";
+import { settings } from "./settings";
 import { animatePanelLayout } from "../theme/motion";
 
 /** Brings an already-open secondary window to the front and focuses it. */
@@ -44,6 +45,7 @@ export function closeConnectionManager(): void {
 }
 
 export type WorkspaceTabKind =
+  | "objects"
   | "table"
   | "query"
   | "table-designer"
@@ -124,6 +126,10 @@ export interface StatusInfo {
 export const NAVIGATOR_PANEL_ID = "__navigator__";
 export const INSPECTOR_PANEL_ID = "__inspector__";
 export const AI_PANEL_ID = "__ai__";
+/** Pinned Navicat-style Objects home tab in the center workspace. */
+export const OBJECTS_HOME_TAB_ID = "__objects__";
+/** Active category shown inside the Navicat Objects home tab and TitleBar switcher. */
+export const activeObjectCategory = signal<ObjectCategoryKind>("table");
 
 export const DOCK_UTILITY_PANEL_IDS = new Set<string>([
   NAVIGATOR_PANEL_ID,
@@ -650,6 +656,63 @@ export function isWorkspaceTabVisible(tabId: string): boolean {
   return extraSessionBridge?.isTabVisible(tabId) ?? false;
 }
 
+function ensureObjectsTabInCenter(node: DockNode): DockNode {
+  const existing = collectPanelIds(node);
+  if (existing.includes(OBJECTS_HOME_TAB_ID)) return node;
+  if (node.type === "tabs") {
+    return { ...node, panels: [OBJECTS_HOME_TAB_ID, ...node.panels], activeIndex: 0 };
+  }
+  if (node.children.length === 0) {
+    return {
+      ...node,
+      children: [{ type: "tabs", id: 2, panels: [OBJECTS_HOME_TAB_ID], activeIndex: 0 }],
+    };
+  }
+  return {
+    ...node,
+    children: [ensureObjectsTabInCenter(node.children[0]), ...node.children.slice(1)],
+  };
+}
+
+/** Ensures the pinned Navicat Objects home tab exists in the main workspace dock center. */
+export function ensureObjectsHomeTabInMain(): void {
+  dockLayout.update((layout) => ({
+    ...layout,
+    center: ensureObjectsTabInCenter(layout.center),
+  }));
+  if (!activeTabId()) {
+    activeTabId.set(OBJECTS_HOME_TAB_ID);
+  }
+  scheduleWorkspacePersist();
+}
+
+/** Removes the Navicat Objects home tab from the main workspace dock center (used in TablePlus mode). */
+export function removeObjectsHomeTabFromMain(): void {
+  dockLayout.update((layout) => ({
+    ...layout,
+    center: removePanelFromNode(layout.center, OBJECTS_HOME_TAB_ID),
+  }));
+  if (activeTabId() === OBJECTS_HOME_TAB_ID) {
+    const remaining = collectPanelIds(dockLayout().center).filter(
+      (id) => id !== OBJECTS_HOME_TAB_ID && !isDockUtilityPanel(id),
+    );
+    activeTabId.set(remaining[remaining.length - 1] ?? null);
+  }
+  scheduleWorkspacePersist();
+}
+
+/** Focuses the pinned Navicat-style Objects home tab and optionally switches its category. */
+export function focusObjectsTab(category?: ObjectCategoryKind): void {
+  if (category) activeObjectCategory.set(category);
+  dockLayout.update((layout) => {
+    const withObjects = ensureObjectsTabInCenter(layout.center);
+    const focused = focusExistingPanel(withObjects, OBJECTS_HOME_TAB_ID);
+    return { ...layout, center: focused.node };
+  });
+  activeTabId.set(OBJECTS_HOME_TAB_ID);
+  scheduleWorkspacePersist();
+}
+
 /** Promotes an unpinned preview tab to a fixed tab. */
 export function pinWorkspaceTab(tabId: string): void {
   const existing = tabsById()[tabId];
@@ -663,7 +726,14 @@ function findCleanPreviewPanelId(
   excludeId?: string,
 ): string | null {
   for (const id of collectPanelIds(center)) {
-    if (id === excludeId || isDockUtilityPanel(id) || isTabDetached(id)) continue;
+    if (
+      id === excludeId ||
+      id === OBJECTS_HOME_TAB_ID ||
+      isDockUtilityPanel(id) ||
+      isTabDetached(id)
+    ) {
+      continue;
+    }
     const existing = tabs[id];
     if (existing?.preview && !existing.dirty) return id;
   }
@@ -732,7 +802,7 @@ function makeDetachedWindowId(tabId: string): string {
 
 /** Checks whether `tabId` can currently be detached into a new window. */
 export function canDetachTab(tabId: string): { ok: boolean; reason?: "limit" | "dirty" } {
-  if (isDockUtilityPanel(tabId)) {
+  if (tabId === OBJECTS_HOME_TAB_ID || isDockUtilityPanel(tabId)) {
     return { ok: false };
   }
   const tab = tabsById()[tabId];
@@ -928,7 +998,9 @@ function focusWorkspacePanel(focusId: string): void {
 }
 
 function documentTabIds(): string[] {
-  return collectPanelIds(dockLayout().center).filter((id) => !isDockUtilityPanel(id));
+  return collectPanelIds(dockLayout().center).filter(
+    (id) => id !== OBJECTS_HOME_TAB_ID && !isDockUtilityPanel(id),
+  );
 }
 
 /** Closes clean tabs now. Dirty ones stay open until `confirmPendingTabClose`. */
@@ -949,7 +1021,7 @@ function promptOrClose(ids: string[], focusId?: string): void {
 
 /** User close. A dirty tab stays open until the discard prompt is confirmed. */
 export function requestCloseWorkspaceTab(tabId: string): void {
-  if (isDockUtilityPanel(tabId)) return;
+  if (tabId === OBJECTS_HOME_TAB_ID || isDockUtilityPanel(tabId)) return;
   if (!tabsById()[tabId]) {
     closeWorkspaceTab(tabId);
     return;
@@ -999,7 +1071,7 @@ export function cancelPendingTabClose(): void {
 
 /** Dock removed a panel. A dirty tab the user did not confirm is kept and prompted. */
 export function handleWorkspacePanelRemoved(panelId: string): void {
-  if (isDockUtilityPanel(panelId)) return;
+  if (panelId === OBJECTS_HOME_TAB_ID || isDockUtilityPanel(panelId)) return;
   if (isTabDetached(panelId)) return;
   const tab = tabsById()[panelId];
   if (tab?.dirty && !isTabCloseForced(panelId)) {
@@ -1010,7 +1082,7 @@ export function handleWorkspacePanelRemoved(panelId: string): void {
 }
 
 export function closeWorkspaceTab(tabId: string): void {
-  if (isDockUtilityPanel(tabId)) return;
+  if (tabId === OBJECTS_HOME_TAB_ID || isDockUtilityPanel(tabId)) return;
   flushQueryDraftForTab(tabId);
   const closingTab = tabsById()[tabId];
   if (
@@ -1238,14 +1310,15 @@ export function resetDockLayout(): void {
   animatePanelLayout();
   const detachedIds = new Set(detachedWindows().map((w) => w.tabId));
   const openTabIds = Object.keys(tabsById()).filter((id) => !detachedIds.has(id));
-  const centerPanels = [...openTabIds];
+  const isNavicat = settings().uiStyle === "navicat";
+  const centerPanels = isNavicat ? [OBJECTS_HOME_TAB_ID, ...openTabIds] : [...openTabIds];
   const curActive = activeTabId();
   const activeIdx = curActive ? Math.max(0, centerPanels.indexOf(curActive)) : 0;
 
   dockLayout.set({
     left: {
       layout: { type: "tabs", id: 10, panels: [NAVIGATOR_PANEL_ID], activeIndex: 0 },
-      size: 276,
+      size: isNavicat ? 244 : 324,
       open: true,
       collapsible: true,
     },
