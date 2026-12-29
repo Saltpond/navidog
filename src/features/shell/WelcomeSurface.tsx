@@ -1,11 +1,9 @@
-import { Text, View } from "nsh";
+import { Image, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Button } from "../../components";
+import welcomeDog from "../../../assets/welcome-dog.svg";
 import { SHORTCUTS, shortcutLabel } from "../../lib/shortcuts";
-import { openConnectionManager } from "../../stores/workspace";
-import { NavidogMark } from "../../theme/Mascot";
 
-/** Calm, focused empty canvas inside the pinned Objects tab when no connection is active. */
+/** Calm, minimalist empty canvas shown in the center workspace when no tab is open. */
 export function WelcomeSurface() {
   const hints = (): Array<{ label: string; keys: string }> => [
     { label: t("menu.connection_manager"), keys: shortcutLabel(SHORTCUTS.connectionManager) },
@@ -16,40 +14,25 @@ export function WelcomeSurface() {
   ];
 
   return (
-    <View class="flex-1 items-center justify-center bg-background p-10">
-      <View class="w-full max-w-sm items-center gap-5">
-        <NavidogMark size={48} />
-        <View class="items-center gap-1.5">
-          <Text class="text-lg font-semibold tracking-tight text-foreground">
-            {t("app.welcome_title")}
-          </Text>
-          <Text class="text-center text-xs leading-5 text-muted-foreground">
-            {t("app.welcome_subtitle")}
-          </Text>
-        </View>
-
-        <Button
-          testID="welcome-open-connections"
-          variant="primary"
-          size="sm"
-          icon="database"
-          label={t("navigator.open_connections_cta")}
-          onPress={openConnectionManager}
+    <View
+      testID="welcome-surface"
+      class="flex-1 items-center justify-center bg-background p-10"
+    >
+      <View class="w-full max-w-[260px] items-center gap-7">
+        <Image
+          testID="welcome-illustration"
+          src={welcomeDog}
+          accessibilityLabel={t("app.name")}
+          style={{ width: 224, height: 141, objectFit: "contain" }}
         />
 
-        <View
-          class="mt-1 w-full gap-1.5 border border-hairline bg-surface-subtle/60 px-4 py-3"
-          style={{ borderRadius: 12, borderCurve: "continuous" }}
-        >
-          <Text class="mb-0.5 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
-            {t("app.quick_shortcuts_title")}
-          </Text>
+        <View class="w-full gap-2">
           {hints().map((h) => (
             <View class="flex-row items-center justify-between py-0.5">
-              <Text class="text-xs text-foreground/85">{h.label}</Text>
-              <View class="rounded bg-muted px-1.5 py-0.5">
-                <Text class="font-mono text-[10.5px] text-muted-foreground">{h.keys}</Text>
-              </View>
+              <Text class="text-[12px] text-muted-foreground">{h.label}</Text>
+              <Text class="font-mono text-[11px] tracking-wider text-muted-foreground/80">
+                {h.keys}
+              </Text>
             </View>
           ))}
         </View>

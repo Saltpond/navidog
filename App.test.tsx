@@ -70,10 +70,18 @@ function assert(cond: unknown, msg: string): void {
 async function openMainWorkspace(
   options: Parameters<typeof open>[1] = { width: 1280, height: 800, platform: "macos" },
 ) {
-  const app = await open("./App.tsx", options);
+  const mergedOptions: Parameters<typeof open>[1] = {
+    ...options,
+    storage: {
+      "navidog.settings.v1": JSON.stringify({ startupBehavior: "restore-last-connection" }),
+      ...options?.storage,
+    },
+  };
+  const app = await open("./App.tsx", mergedOptions);
   await app.waitUntil(() => app.windowIds().includes("connection-manager"));
-  await app.waitFor("id:conn-manager-open-workspace");
-  await app.press("id:conn-manager-open-workspace");
+  await app.window("connection-manager").pressClose();
+  await app.waitUntil(() => !app.windowIds().includes("connection-manager"));
+  await app.reopen();
   await app.waitUntil(() => app.windowIds().includes("main"));
   return app;
 }
@@ -91,21 +99,40 @@ test("opens standalone Connection Manager on startup, supports Cmd+N and startup
   await app.press("id:conn-manager-tab-recent");
   await app.waitFor("No recent connections");
   await app.press("id:conn-manager-tab-connections");
+  assert(
+    app.layout("id:conn-manager-open-workspace") === null,
+    "Connection Manager left rail should not render Open Workspace button",
+  );
+  assert(
+    !app.texts().includes("Settings…"),
+    "Connection Manager left rail should not render Settings button",
+  );
 
   // Enter the main workspace window; left sidebar no longer lists disconnected connections
-  await app.press("id:conn-manager-open-workspace");
+  await app.keyboard.press("meta+t");
   await app.waitUntil(() => app.windowIds().includes("main"));
+  await app.window("connection-manager").pressClose();
   await app.waitUntil(() => !app.windowIds().includes("connection-manager"));
-  await app.waitFor("Welcome to Navidog");
+  await app.keyboard.press("meta+w");
+  await app.waitFor("id:welcome-surface");
+  await app.waitFor("id:welcome-illustration");
   await app.waitFor("No Active Connection");
+  assert(
+    app.layout("id:welcome-open-connections") === null,
+    "WelcomeSurface should not render Open Connections CTA button",
+  );
+  assert(
+    !app.texts().includes("Welcome to Navidog"),
+    "WelcomeSurface should not render legacy welcome title",
+  );
 
   // Cmd+N re-opens the standalone Connection Manager window
   await app.keyboard.press("meta+n");
   await app.waitUntil(() => app.windowIds().includes("connection-manager"));
   await app.waitFor("id:connection-manager-window");
 
-  // Open Settings from Connection Manager and verify Startup Behavior option
-  await app.press("Settings…");
+  // Open Settings via Cmd+, and verify Startup Behavior option
+  await app.keyboard.press("mod+,");
   await app.waitUntil(() => app.windowIds().includes("settings"));
   await app.waitFor("On Startup");
   await app.waitFor("Open Connection Manager");
@@ -113,7 +140,7 @@ test("opens standalone Connection Manager on startup, supports Cmd+N and startup
 
 test("opens Open Connection picker from toolbar and isolates multi-window workspace sessions", async () => {
   const app = await openMainWorkspace();
-  await app.waitFor("Welcome to Navidog");
+  await app.waitFor("id:welcome-surface");
 
   // Toolbar Open Connection button opens the TablePlus-style picker modal
   await app.press("id:titlebar-open-connection-btn");
@@ -256,7 +283,7 @@ test("opens Open Connection picker from toolbar and isolates multi-window worksp
 
 test("renders TablePlus-aligned shell without pinned Objects tab and opens native Settings window", async () => {
   const app = await openMainWorkspace();
-  await app.waitFor("Welcome to Navidog");
+  await app.waitFor("id:welcome-surface");
   assert(app.windowIds().includes("main"), `expected main window, got ${app.windowIds().join(",")}`);
   assert(app.layout("id:titlebar-staged-cluster") !== null, "expected TablePlus staged changes cluster");
   assert(app.layout("id:titlebar-safe-mode-btn") !== null, "expected TablePlus safe mode lock button");
@@ -337,7 +364,7 @@ test("renders TablePlus-aligned shell without pinned Objects tab and opens nativ
 
 test("centers Command Palette and switches theme and language", async () => {
   const app = await openMainWorkspace();
-  await app.waitFor("Welcome to Navidog");
+  await app.waitFor("id:welcome-surface");
 
   await app.press("label:Command Palette…");
   await app.waitFor("id:command-palette");
@@ -355,12 +382,12 @@ test("centers Command Palette and switches theme and language", async () => {
   await app.press("label:Command Palette…");
   await app.waitFor("id:command-palette");
   await app.press("Switch Language to Simplified Chinese");
-  await app.waitFor("欢迎使用 Navidog");
+  await app.waitFor("新建连接…");
 });
 
 test("translated option labels follow a live language switch", async () => {
   const app = await openMainWorkspace();
-  await app.waitFor("Welcome to Navidog");
+  await app.waitFor("id:welcome-surface");
   await app.waitFor("New Connection…");
 
   await app.press("id:titlebar-right-dock-toggle");
@@ -379,7 +406,6 @@ test("translated option labels follow a live language switch", async () => {
   await app.press("label:Command Palette…");
   await app.waitFor("id:command-palette");
   await app.press("Switch Language to Simplified Chinese");
-  await app.waitFor("欢迎使用 Navidog");
   await app.waitFor("新建连接…");
   await app.waitFor(shown![1]);
   assert(
@@ -390,7 +416,7 @@ test("translated option labels follow a live language switch", async () => {
 
 test("opens Navicat 2-step New Connection wizard in native secondary window", async () => {
   const app = await openMainWorkspace();
-  await app.waitFor("Welcome to Navidog");
+  await app.waitFor("id:welcome-surface");
 
   await app.press("label:Command Palette…");
   await app.waitFor("New Connection");
@@ -469,7 +495,7 @@ test("keeps the new group name field focused while typing", async () => {
 
 test("opens SQL Query Workbench and supports saving local .sql query files", async () => {
   const app = await openMainWorkspace();
-  await app.waitFor("Welcome to Navidog");
+  await app.waitFor("id:welcome-surface");
 
   // Click the single unified toolbar New Query button (must not freeze/throw infinite loop)
   await app.press("id:titlebar-new-query-btn");
@@ -495,7 +521,7 @@ test("opens SQL Query Workbench and supports saving local .sql query files", asy
 
 test("asks before closing a query tab with unsaved SQL", async () => {
   const app = await openMainWorkspace();
-  await app.waitFor("Welcome to Navidog");
+  await app.waitFor("id:welcome-surface");
   await app.press("id:titlebar-new-query-btn");
   await app.waitFor("id:query-workbench");
   await app.type("id:query-workbench", "select 1");
@@ -592,7 +618,7 @@ test("closes restored disconnected tab from EmptyState action button", async () 
 
   await app.waitFor("Connection not found");
   await app.press("id:disconnected-tab-close");
-  await app.waitFor("Welcome to Navidog");
+  await app.waitFor("id:welcome-surface");
   assert(!app.texts().includes("orders"), "expected disconnected orders tab to be closed");
 });
 
@@ -713,7 +739,7 @@ test("incremental SQL highlighter matches full lexing across edits and multiline
 
 test("toggles right-dock AI Assistant, opens history/mention popovers, and manages multi-model profiles", async () => {
   const app = await openMainWorkspace();
-  await app.waitFor("Welcome to Navidog");
+  await app.waitFor("id:welcome-surface");
 
   // Titlebar keeps a single right-sidebar toggle (no duplicate AI button)
   assert(
@@ -931,7 +957,7 @@ test("table designer type helpers parse, render, and format DDL statements witho
 
 test("opens Settings -> MCP & CLI, verifies single HTTP toggle, subtabs, and draft Apply/Cancel", async () => {
   const app = await openMainWorkspace();
-  await app.waitFor("Welcome to Navidog");
+  await app.waitFor("id:welcome-surface");
 
   await app.press("label:Settings…");
   await app.waitUntil(() => app.windowIds().includes("settings"));
@@ -1088,7 +1114,7 @@ test("Redis prefix tree, URI parsing, and New Connection Redis wizard work end-t
 
   // UI wizard: New Connection -> Redis engine card -> Redis-specific fields.
   const app = await openMainWorkspace();
-  await app.waitFor("Welcome to Navidog");
+  await app.waitFor("id:welcome-surface");
   await app.press("label:Command Palette…");
   await app.waitFor("New Connection");
   await app.press("New Connection");
@@ -1221,7 +1247,7 @@ test("AutoScrollView sticks to bottom on append and toggles floating jump-to-bot
 
   // 2. Verify AutoScrollView mounts cleanly in both AI Assistant and Query Messages tabs with button hidden at rest
   const app = await openMainWorkspace();
-  await app.waitFor("Welcome to Navidog");
+  await app.waitFor("id:welcome-surface");
   await app.press("id:titlebar-new-query-btn");
   await app.waitFor("id:query-workbench");
   await app.waitFor("id:query-messages-scroll");
@@ -1242,7 +1268,7 @@ test("AutoScrollView sticks to bottom on append and toggles floating jump-to-bot
 
 test("exposes debug logging toggle, log folder button, and CLI installer controls in Settings", async () => {
   const app = await openMainWorkspace();
-  await app.waitFor("Welcome to Navidog");
+  await app.waitFor("id:welcome-surface");
 
   // Open Settings -> General and verify Logging & Diagnostics controls
   await app.press("label:Settings…");
@@ -1647,7 +1673,12 @@ test("TitleBar Safe Mode lock popover opens and switches Safe Mode on an active 
     const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
     await app.waitUntil(() => app.windowIds().includes("connection-manager"));
     await app.waitFor("SafeMode SQLite Test");
-    await app.press(`id:conn-manager-connect-${connId}`);
+    assert(
+      app.layout(`id:conn-manager-connect-${connId}`) === null,
+      "Connection Manager row should not render inline Connect button",
+    );
+    await app.press(`id:conn-manager-row-${connId}`);
+    await app.press(`id:conn-manager-row-${connId}`);
     await app.waitUntil(() => app.windowIds().includes("main"));
     await app.waitFor("id:titlebar-safe-mode-btn");
 
@@ -1709,7 +1740,8 @@ test("Structure grid supports 11 columns, arrow-key navigation, dirty highlighti
     const app = await open("./App.tsx", { width: 1400, height: 860, platform: "macos" });
     await app.waitUntil(() => app.windowIds().includes("connection-manager"));
     await app.waitFor("Struct UX Test");
-    await app.press(`id:conn-manager-connect-${connId}`);
+    await app.press(`id:conn-manager-row-${connId}`);
+    await app.press(`id:conn-manager-row-${connId}`);
     await app.waitUntil(() => app.windowIds().includes("main"));
     await app.waitFor("id:navigator");
     await app.waitFor("orders");

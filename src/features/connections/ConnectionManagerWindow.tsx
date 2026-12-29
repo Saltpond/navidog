@@ -51,9 +51,7 @@ import {
   closeConnectionManager,
   connectionManagerOpen,
   markWindowFocused,
-  openMainWindow,
   openNewConnectionDialog,
-  openSettings,
 } from "../../stores/workspace";
 
 type ManagerTab = "connections" | "recent";
@@ -98,7 +96,7 @@ function formatRelativeTime(timestamp: number): string {
 
 /**
  * TablePlus-inspired standalone Connection Manager window (`Cmd/Ctrl+N`).
- * Left rail: view toggle (Connections / Recent), brand mark & version, quick workspace button.
+ * Left rail: view toggle (Connections / Recent) and brand mark & version.
  * Right pane: toolbar (+ New Connection, + New Group, search) and grouped/searchable connection list.
  */
 export function ConnectionManagerWindow() {
@@ -351,6 +349,7 @@ export function ConnectionManagerWindow() {
           style={{ borderRadius: 10, borderCurve: "continuous" }}
         >
           <BaseButton
+            testID={`conn-manager-row-${conn.id}`}
             onPress={() => handleRowPress(conn.id)}
             class="min-w-0 flex-1 flex-row items-center gap-3"
           >
@@ -384,27 +383,11 @@ export function ConnectionManagerWindow() {
             </View>
           </BaseButton>
 
-          <View class="shrink-0 flex-row items-center gap-1">
-            <If when={isBusy()}>
+          <If when={isBusy()}>
+            <View class="shrink-0">
               <Spinner size={13} tone="primary" />
-            </If>
-            <IconButton
-              icon="edit"
-              size="xs"
-              iconSize={12}
-              accessibilityLabel={t("navigator.action_edit_conn")}
-              tooltip={t("navigator.action_edit_conn")}
-              onPress={() => openEditConnectionDialog(conn.id)}
-            />
-            <Button
-              testID={`conn-manager-connect-${conn.id}`}
-              size="xs"
-              variant={isLive() ? "outline" : "primary"}
-              label={isLive() ? t("common.open") : t("shell.tab_connect_cta")}
-              disabled={isBusy()}
-              onPress={() => void connectAndOpenWorkspace(conn.id)}
-            />
-          </View>
+            </View>
+          </If>
         </View>
       </View>
     );
@@ -573,7 +556,7 @@ export function ConnectionManagerWindow() {
                 }
               : undefined
           }
-          class={`w-[240px] shrink-0 justify-between border-r border-hairline ${
+          class={`w-[240px] shrink-0 border-r border-hairline ${
             isMac ? "bg-transparent" : "bg-sidebar"
           }`}
         >
@@ -607,7 +590,7 @@ export function ConnectionManagerWindow() {
             </View>
           </WindowTitleBar>
 
-          <View class="flex-1 items-center justify-center gap-3 px-5">
+          <View class="flex-1 items-center justify-center gap-3 px-5 pb-12">
             <Image
               src={appIcon}
               accessibilityLabel={t("app.name")}
@@ -625,28 +608,6 @@ export function ConnectionManagerWindow() {
                 })}
               </Text>
             </View>
-          </View>
-
-          <View class="gap-2 p-3.5">
-            <Button
-              testID="conn-manager-open-workspace"
-              variant="outline"
-              size="sm"
-              glass={isMac}
-              icon="layout-grid"
-              label={t("connection_manager.open_workspace")}
-              onPress={() => {
-                openMainWindow();
-                closeConnectionManager();
-              }}
-            />
-            <Button
-              variant="ghost"
-              size="xs"
-              icon="settings"
-              label={t("menu.settings")}
-              onPress={() => openSettings("general")}
-            />
           </View>
         </View>
 

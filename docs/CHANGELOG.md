@@ -10,6 +10,7 @@
 
 ### ⚡ Improvements
 
+- Streamline the Connection Manager window by removing inline row Edit/Connect buttons and bottom left-rail actions, and refresh the empty workspace canvas with a light three-color Navidog illustration and a borderless, background-free shortcuts list.
 - Polish the Table Viewer Structure mode, sidebar, and Details inspector to align with TablePlus: unify Data/Structure row selection tint, add Up/Down keyboard row navigation, expand Structure grid to all 11 schema columns with native dropdown menus and per-cell/Details dirty highlighting, support `Cmd/Ctrl+Z` step undo and `Cmd/Ctrl+S` commit for both Data and Structure edits, show full table+index DDL and split Triggers popovers from the bottom bar, allow inline editing of table comments in Details with dirty highlighting, and align the left sidebar chrome and footer height.
 - Build against Native Shell 0.11.1 and sync `navidog-data-table` with upstream `nsh-base` 0.11.1 improvements (proportional scrollbar projection, single-line break folding, Shift-wheel horizontal scrolling, column-update cell refreshes, and focus handling).
 
