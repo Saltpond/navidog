@@ -1,6 +1,6 @@
 import { Text, View, type JSX } from "nsh";
 import { t } from "nsh/i18n";
-import { Button, IconButton, RefreshButton, Select } from "../../components";
+import { Button, IconButton, Select } from "../../components";
 
 const PAGE_SIZE_OPTIONS = [
   { value: "100", label: "100" },
@@ -10,15 +10,12 @@ const PAGE_SIZE_OPTIONS = [
 ];
 
 export type TableViewMode = "data" | "structure" | "index";
-export type StructureSubMode = "columns" | "triggers" | "ddl";
 export type IndexSubMode = "indexes" | "checks";
 
 export interface TableBottomBarProps {
   isView: boolean;
   viewMode: TableViewMode;
   onViewModeChange: (mode: TableViewMode) => void;
-  structureSubMode: StructureSubMode;
-  onStructureSubModeChange: (sub: StructureSubMode) => void;
   indexSubMode: IndexSubMode;
   onIndexSubModeChange: (sub: IndexSubMode) => void;
   readOnly?: boolean;
@@ -28,6 +25,8 @@ export interface TableBottomBarProps {
   appliedFilterCount: number;
   onToggleFilter: () => void;
   columnsPickerSlot?: JSX.Element;
+  triggersSlot?: JSX.Element;
+  ddlSlot?: JSX.Element;
   page: number;
   pageSize: number;
   fromRow: number;
@@ -37,7 +36,6 @@ export interface TableBottomBarProps {
   onAddRow: () => void;
   onAddColumn: () => void;
   onAddIndex: () => void;
-  onRefresh: () => void;
   onPrevPage: () => void;
   onNextPage: () => void;
   onPageSizeChange: (size: number) => void;
@@ -69,7 +67,7 @@ export function TableBottomBar(props: TableBottomBarProps) {
   };
 
   return (
-    <View class="h-10 min-w-0 flex-row items-center justify-between gap-2 overflow-hidden border-t border-hairline bg-surface-subtle/90 px-2.5">
+    <View class="h-9 min-w-0 flex-row items-center justify-between gap-2 overflow-hidden border-t border-hairline bg-surface-subtle/90 px-2.5">
       {/* Left: [Data | Structure | Index] + linked + action & contextual sub-view buttons */}
       <View class="shrink-0 flex-row items-center gap-1.5">
         <If when={!props.isView}>
@@ -122,34 +120,11 @@ export function TableBottomBar(props: TableBottomBarProps) {
               variant="secondary"
               icon="plus"
               label={t("grid.add_column_short")}
-              onPress={() => {
-                props.onStructureSubModeChange("columns");
-                props.onAddColumn();
-              }}
+              onPress={props.onAddColumn}
             />
           </If>
-          <Button
-            testID="table-triggers-btn"
-            size="xs"
-            variant={props.structureSubMode === "triggers" ? "primary" : "secondary"}
-            label={t("grid.mode_triggers")}
-            onPress={() =>
-              props.onStructureSubModeChange(
-                props.structureSubMode === "triggers" ? "columns" : "triggers",
-              )
-            }
-          />
-          <Button
-            testID="table-ddl-btn"
-            size="xs"
-            variant={props.structureSubMode === "ddl" ? "primary" : "secondary"}
-            label={t("grid.mode_ddl")}
-            onPress={() =>
-              props.onStructureSubModeChange(
-                props.structureSubMode === "ddl" ? "columns" : "ddl",
-              )
-            }
-          />
+          {props.triggersSlot}
+          {props.ddlSlot}
         </If>
 
         {/* Index mode: + Index | Checks */}
@@ -227,13 +202,6 @@ export function TableBottomBar(props: TableBottomBarProps) {
             disabled={!props.hasNextPage || props.loading}
             accessibilityLabel={t("grid.next_page")}
             onPress={props.onNextPage}
-          />
-          <RefreshButton
-            loading={props.loading || props.applying}
-            size="xs"
-            accessibilityLabel={t("common.refresh")}
-            tooltip={t("common.refresh")}
-            onPress={props.onRefresh}
           />
         </View>
       </If>

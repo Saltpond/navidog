@@ -691,8 +691,6 @@ export function AppShell(props: AppShellSlots) {
         }}
       />
 
-      <StatusBar session={session} />
-
       {/* Workspace overlays & detached tab windows */}
       <OpenConnectionPickerModal session={session} />
       <OpenDatabasePickerModal session={session} />

@@ -1,548 +1,687 @@
-import { Clipboard, effect, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import {
-  AppTooltip,
-  Badge,
-  Button,
-  CodeEditor,
+  ErrorBanner,
   Icon,
-  IconButton,
-  LoadingIndicator,
-  LoadingOverlay,
-  Tabs,
+  SearchInput,
+  Select,
   TextInput,
-  type IconName,
 } from "../../components";
-import { classifyColumnType } from "../../components/data-grid/gridUtils";
-import { type CellValue, type ResultColumn } from "../../lib/native";
+import { nativeApi } from "../../lib/native";
+import { setObjectDetailsStagedChanges } from "../../stores/activeChanges";
 import {
   connectedStatus,
-  ensureInspectorDdlLoaded,
   getConnectionById,
-  inspectorActiveTab,
+  inspectObject,
   inspectorTarget,
-  rowDetailTarget,
-  type InspectorTabId,
+  refreshAllObjects,
 } from "../../stores/connections";
+import {
+  detailsContext,
+  type DataRowDetailsContext,
+  type IndexItemDetailsContext,
+  type StructureColumnDetailsContext,
+} from "../../stores/detailsContext";
+import { guardWriteAction } from "../../stores/safeMode";
+import {
+  diffColumnFields,
+  diffIndexFields,
+  displayColumnExtra,
+  metadataToDraft,
+  parseCustomType,
+} from "../designer/columnTypes";
 
-function iconForTarget(kind: string, dialect?: string): IconName {
-  if (kind === "connection" && dialect === "redis") return "redis";
-  switch (kind) {
-    case "connection":
-      return "database";
-    case "view":
-      return "eye";
-    case "function":
-      return "code";
-    case "trigger":
-      return "zap";
-    default:
-      return "table";
-  }
+const DIRTY_INPUT_CLS = "border-warning/60 bg-dirty/80";
+const DIRTY_SELECT_CLS = "rounded-(--radius) bg-dirty/80";
+
+/** Single TablePlus-style Details field row: label + optional type hint on top, input/select below. */
+function DetailField(props: {
+  label: string;
+  typeHint?: string;
+  dirty?: boolean;
+  children: unknown;
+}) {
+  return (
+    <View class="gap-1">
+      <View class="flex-row items-center justify-between gap-2 px-0.5">
+        <Text
+          class={`truncate font-mono text-[11px] ${
+            props.dirty ? "font-semibold text-warning" : "text-muted-foreground"
+          }`}
+        >
+          {props.label}
+        </Text>
+        <If when={Boolean(props.typeHint)}>
+          <Text class="shrink-0 font-mono text-[10px] text-muted-foreground/80">
+            {props.typeHint}
+          </Text>
+        </If>
+      </View>
+      {props.children as any}
+    </View>
+  );
 }
 
-export function InspectorPanel() {
-  const copied = signal(false);
-  const ddlWrap = signal(true);
+/** Image 2: Selected Data Row — every column is listed with type hint and editable in-place. */
+function DataRowDetails(props: { ctx: DataRowDetailsContext; query: string }) {
+  const snapshot = () => {
+    // Re-read when dataset revision or selected row changes.
+    void props.ctx.rev;
+    return nativeApi.getDatasetRowSnapshot(props.ctx.datasetId, props.ctx.rowIndex);
+  };
 
+  const visibleCols = () => {
+    const q = props.query.trim().toLowerCase();
+    const snap = snapshot();
+    return props.ctx.columns
+      .map((col, idx) => ({ col, idx, text: snap?.texts[idx] ?? "" }))
+      .filter(({ col, text }) => {
+        if (!q) return true;
+        return (
+          col.name.toLowerCase().includes(q) ||
+          col.dataType.toLowerCase().includes(q) ||
+          text.toLowerCase().includes(q)
+        );
+      });
+  };
+
+  const handleCellEdit = (colIdx: number, nextText: string) => {
+    if (!props.ctx.editable) return;
+    const stats = nativeApi.setDatasetCellInput(
+      props.ctx.datasetId,
+      props.ctx.rowIndex,
+      colIdx,
+      nextText,
+    );
+    props.ctx.onMutated(stats);
+  };
+
+  return (
+    <View testID="details-data-row" class="gap-2.5 p-2.5">
+      <Each of={visibleCols()} key={(item) => `${props.ctx.rowIndex}:${item.idx}:${item.col.name}`}>
+        {(item) => {
+          const snap = () => snapshot();
+          const isNull = () => snap()?.values[item().idx]?.type === "null";
+          const isDirty = () => snap()?.dirtyColumns.includes(item().idx) ?? false;
+          const displayVal = () => (isNull() ? "" : (snap()?.texts[item().idx] ?? ""));
+          return (
+            <DetailField
+              label={item().col.name}
+              typeHint={item().col.dataType}
+              dirty={isDirty()}
+            >
+              <TextInput
+                size="xs"
+                monospace
+                readonly={!props.ctx.editable}
+                value={displayVal()}
+                placeholder={isNull() ? "NULL" : ""}
+                accessibilityLabel={item().col.name}
+                class={isDirty() ? DIRTY_INPUT_CLS : ""}
+                onChange={(val) => handleCellEdit(item().idx, val)}
+              />
+            </DetailField>
+          );
+        }}
+      </Each>
+    </View>
+  );
+}
+
+/** Image 3: Selected Structure Column — editable column metadata fields synced to TableDesigner. */
+function StructureColumnDetails(props: { ctx: StructureColumnDetailsContext; query: string }) {
+  const matches = (name: string, val = "") => {
+    const q = props.query.trim().toLowerCase();
+    if (!q) return true;
+    return name.toLowerCase().includes(q) || val.toLowerCase().includes(q);
+  };
+
+  const col = () => props.ctx.column;
+  const extraText = () => displayColumnExtra(col());
+  const diff = () =>
+    diffColumnFields(col(), props.ctx.originalColumn, {
+      isUnique: props.ctx.isUnique,
+      origIsUnique: props.ctx.originalIsUnique,
+      fkLabel: props.ctx.fkLabel,
+      origFkLabel: props.ctx.originalFkLabel,
+      checkLabel: props.ctx.checkLabel,
+      origCheckLabel: props.ctx.originalCheckLabel,
+    });
+  const isNew = () => diff().isNew;
+  const fieldDirty = (flag: boolean) => isNew() || flag;
+
+  return (
+    <View testID="details-structure-column" class="gap-2.5 p-2.5">
+      <If when={matches("ordinal_position", String(props.ctx.columnIndex + 1))}>
+        <DetailField label="ordinal_position">
+          <TextInput
+            size="xs"
+            monospace
+            readonly
+            value={String(props.ctx.columnIndex + 1)}
+            onChange={() => {}}
+            accessibilityLabel="ordinal_position"
+          />
+        </DetailField>
+      </If>
+
+      <If when={matches("column_name", col().name)}>
+        <DetailField label="column_name" dirty={fieldDirty(diff().name)}>
+          <TextInput
+            size="xs"
+            monospace
+            readonly={props.ctx.readOnly}
+            value={col().name}
+            accessibilityLabel="column_name"
+            class={fieldDirty(diff().name) ? DIRTY_INPUT_CLS : ""}
+            onChange={(val) => props.ctx.onPatch({ name: val })}
+          />
+        </DetailField>
+      </If>
+
+      <If when={matches("data_type", col().dataType)}>
+        <DetailField label="data_type" dirty={fieldDirty(diff().dataType)}>
+          <TextInput
+            size="xs"
+            monospace
+            readonly={props.ctx.readOnly}
+            value={col().dataType}
+            accessibilityLabel="data_type"
+            class={fieldDirty(diff().dataType) ? DIRTY_INPUT_CLS : ""}
+            onChange={(val) => {
+              const parsed = parseCustomType(val);
+              props.ctx.onPatch({ ...parsed, dataType: val });
+            }}
+          />
+        </DetailField>
+      </If>
+
+      <If when={props.ctx.dialect !== "sqlite" && matches("character_set", col().characterSet ?? "")}>
+        <DetailField label="character_set" dirty={fieldDirty(diff().characterSet)}>
+          <TextInput
+            size="xs"
+            monospace
+            readonly={props.ctx.readOnly}
+            value={col().characterSet ?? ""}
+            placeholder="NULL"
+            accessibilityLabel="character_set"
+            class={fieldDirty(diff().characterSet) ? DIRTY_INPUT_CLS : ""}
+            onChange={(val) => props.ctx.onPatch({ characterSet: val.trim() || null })}
+          />
+        </DetailField>
+      </If>
+
+      <If when={props.ctx.dialect !== "sqlite" && matches("collation", col().collation ?? "")}>
+        <DetailField label="collation" dirty={fieldDirty(diff().collation)}>
+          <TextInput
+            size="xs"
+            monospace
+            readonly={props.ctx.readOnly}
+            value={col().collation ?? ""}
+            placeholder="NULL"
+            accessibilityLabel="collation"
+            class={fieldDirty(diff().collation) ? DIRTY_INPUT_CLS : ""}
+            onChange={(val) => props.ctx.onPatch({ collation: val.trim() || null })}
+          />
+        </DetailField>
+      </If>
+
+      <If when={matches("is_nullable", col().nullable ? "YES" : "NO")}>
+        <DetailField label="is_nullable" dirty={fieldDirty(diff().nullable)}>
+          <Select
+            size="xs"
+            disabled={props.ctx.readOnly || col().primaryKey}
+            accessibilityLabel="is_nullable"
+            value={col().nullable ? "YES" : "NO"}
+            class={fieldDirty(diff().nullable) ? DIRTY_SELECT_CLS : ""}
+            onChange={(v) => props.ctx.onPatch({ nullable: v === "YES" })}
+            options={[
+              { value: "YES", label: "YES" },
+              { value: "NO", label: "NO" },
+            ]}
+          />
+        </DetailField>
+      </If>
+
+      <If when={matches("primary_key", col().primaryKey ? "YES" : "NO")}>
+        <DetailField label="primary_key" dirty={fieldDirty(diff().primaryKey)}>
+          <Select
+            size="xs"
+            disabled={props.ctx.readOnly}
+            accessibilityLabel="primary_key"
+            value={col().primaryKey ? "YES" : "NO"}
+            class={fieldDirty(diff().primaryKey) ? DIRTY_SELECT_CLS : ""}
+            onChange={(v) => {
+              const pk = v === "YES";
+              props.ctx.onPatch({
+                primaryKey: pk,
+                nullable: pk ? false : col().nullable,
+              });
+            }}
+            options={[
+              { value: "YES", label: "YES" },
+              { value: "NO", label: "NO" },
+            ]}
+          />
+        </DetailField>
+      </If>
+
+      <If when={matches("is_unique", props.ctx.isUnique ? "YES" : "NO")}>
+        <DetailField label="is_unique" dirty={fieldDirty(diff().isUnique)}>
+          <Select
+            size="xs"
+            disabled={props.ctx.readOnly}
+            accessibilityLabel="is_unique"
+            value={props.ctx.isUnique ? "YES" : "NO"}
+            class={fieldDirty(diff().isUnique) ? DIRTY_SELECT_CLS : ""}
+            onChange={(v) => props.ctx.onSetUnique(v === "YES")}
+            options={[
+              { value: "YES", label: "YES" },
+              { value: "NO", label: "NO" },
+            ]}
+          />
+        </DetailField>
+      </If>
+
+      <If when={matches("column_default", col().defaultValue ?? "")}>
+        <DetailField label="column_default" dirty={fieldDirty(diff().defaultValue)}>
+          <TextInput
+            size="xs"
+            monospace
+            readonly={props.ctx.readOnly}
+            value={col().defaultValue ?? ""}
+            placeholder="NULL"
+            accessibilityLabel="column_default"
+            class={fieldDirty(diff().defaultValue) ? DIRTY_INPUT_CLS : ""}
+            onChange={(val) => props.ctx.onPatch({ defaultValue: val || null })}
+          />
+        </DetailField>
+      </If>
+
+      <If when={matches("extra", extraText())}>
+        <DetailField label="extra" dirty={fieldDirty(diff().extra)}>
+          <TextInput
+            size="xs"
+            monospace
+            readonly={props.ctx.readOnly}
+            value={extraText()}
+            placeholder="EMPTY"
+            accessibilityLabel="extra"
+            class={fieldDirty(diff().extra) ? DIRTY_INPUT_CLS : ""}
+            onChange={(val) => {
+              const trimmed = val.trim();
+              props.ctx.onPatch({
+                extra: trimmed || null,
+                autoIncrement: trimmed.toLowerCase().includes("auto_increment"),
+              });
+            }}
+          />
+        </DetailField>
+      </If>
+
+      <If when={matches("foreign_key", props.ctx.fkLabel ?? "")}>
+        <DetailField label="foreign_key" dirty={fieldDirty(diff().foreignKey)}>
+          <TextInput
+            size="xs"
+            monospace
+            readonly
+            value={props.ctx.fkLabel || ""}
+            placeholder="EMPTY"
+            onChange={() => {}}
+            accessibilityLabel="foreign_key"
+          />
+        </DetailField>
+      </If>
+
+      <If when={matches("comment", col().comment ?? "")}>
+        <DetailField label="comment" dirty={fieldDirty(diff().comment)}>
+          <TextInput
+            size="xs"
+            readonly={props.ctx.readOnly}
+            value={col().comment ?? ""}
+            placeholder="EMPTY"
+            accessibilityLabel="comment"
+            class={fieldDirty(diff().comment) ? DIRTY_INPUT_CLS : ""}
+            onChange={(val) => props.ctx.onPatch({ comment: val || null })}
+          />
+        </DetailField>
+      </If>
+    </View>
+  );
+}
+
+/** Image 4: Selected Index — editable index_name, index_algorithm, is_unique, column_name. */
+function IndexItemDetails(props: { ctx: IndexItemDetailsContext; query: string }) {
+  const matches = (name: string, val = "") => {
+    const q = props.query.trim().toLowerCase();
+    if (!q) return true;
+    return name.toLowerCase().includes(q) || val.toLowerCase().includes(q);
+  };
+
+  const ix = () => props.ctx.index;
+  const locked = () => props.ctx.readOnly || ix().primary;
+  const diff = () => diffIndexFields(ix(), props.ctx.originalIndex);
+  const fieldDirty = (flag: boolean) => diff().isNew || flag;
+
+  return (
+    <View testID="details-index-item" class="gap-2.5 p-2.5">
+      <If when={matches("index_name", ix().name)}>
+        <DetailField label="index_name" dirty={fieldDirty(diff().name)}>
+          <TextInput
+            size="xs"
+            monospace
+            readonly={locked()}
+            value={ix().name}
+            accessibilityLabel="index_name"
+            class={fieldDirty(diff().name) ? DIRTY_INPUT_CLS : ""}
+            onChange={(val) => props.ctx.onPatch({ name: val })}
+          />
+        </DetailField>
+      </If>
+
+      <If when={matches("index_algorithm", ix().method ?? "BTREE")}>
+        <DetailField label="index_algorithm" dirty={fieldDirty(diff().method)}>
+          <TextInput
+            size="xs"
+            monospace
+            readonly={locked()}
+            value={ix().method ?? "BTREE"}
+            accessibilityLabel="index_algorithm"
+            class={fieldDirty(diff().method) ? DIRTY_INPUT_CLS : ""}
+            onChange={(val) => props.ctx.onPatch({ method: val || null })}
+          />
+        </DetailField>
+      </If>
+
+      <If when={matches("is_unique", ix().unique ? "TRUE" : "FALSE")}>
+        <DetailField label="is_unique" dirty={fieldDirty(diff().unique)}>
+          <Select
+            size="xs"
+            disabled={locked()}
+            accessibilityLabel="is_unique"
+            value={ix().unique ? "TRUE" : "FALSE"}
+            class={fieldDirty(diff().unique) ? DIRTY_SELECT_CLS : ""}
+            onChange={(v) => props.ctx.onPatch({ unique: v === "TRUE" })}
+            options={[
+              { value: "TRUE", label: "TRUE" },
+              { value: "FALSE", label: "FALSE" },
+            ]}
+          />
+        </DetailField>
+      </If>
+
+      <If when={matches("column_name", ix().columns.join(","))}>
+        <DetailField label="column_name" dirty={fieldDirty(diff().columns)}>
+          <TextInput
+            size="xs"
+            monospace
+            readonly={locked()}
+            value={ix().columns.join(",")}
+            accessibilityLabel="column_name"
+            class={fieldDirty(diff().columns) ? DIRTY_INPUT_CLS : ""}
+            onChange={(val) => {
+              const cols = val
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean);
+              props.ctx.onPatch({ columns: cols });
+            }}
+          />
+        </DetailField>
+      </If>
+    </View>
+  );
+}
+
+/** Image 5: Selected Navigator object (table/view/connection) overview fields. */
+function ObjectDetails(props: { query: string }) {
   const target = () => inspectorTarget();
-  const rowDetail = () => rowDetailTarget();
   const conn = () => getConnectionById(target()?.connectionId);
   const status = () =>
     target()?.connectionId ? connectedStatus()[target()!.connectionId] : undefined;
+  const commentDraft = signal<string | null>(null);
+  const savingComment = signal(false);
+  const commentError = signal<string | null>(null);
+  let lastTargetKey = "";
 
-  const effectiveTab = (): InspectorTabId => {
-    const cur = inspectorActiveTab();
-    if (cur === "row" && rowDetail()) return "row";
-    if (!target() && rowDetail()) return "row";
-    if (target()?.dialect === "redis" && (cur === "fields" || cur === "ddl")) return "general";
-    return cur === "row" ? "general" : cur;
+  const targetKey = () => {
+    const cur = target();
+    if (!cur) return "";
+    return `${cur.connectionId}::${cur.database ?? ""}::${cur.schema ?? ""}::${cur.kind}::${cur.name}`;
   };
 
-  // Fetch DDL lazily only when the user views the DDL tab.
   effect(() => {
-    if (effectiveTab() !== "ddl") return;
-    const tItem = target();
-    if (!tItem || tItem.kind === "connection" || tItem.kind === "database") return;
-    if (!tItem.ddlLoaded && !tItem.ddlLoading && !tItem.ddlFailed) {
-      void ensureInspectorDdlLoaded();
+    const key = targetKey();
+    if (key !== lastTargetKey) {
+      lastTargetKey = key;
+      commentDraft.set(null);
+      commentError.set(null);
     }
   });
 
-  const tabItems = () => {
-    const items: Array<{ id: InspectorTabId; label: string }> = [];
-    const curTarget = target();
-    if (curTarget) {
-      items.push({ id: "general", label: t("inspector.tab_general") });
-      if (curTarget.dialect !== "redis") {
-        items.push(
-          { id: "fields", label: t("inspector.tab_fields") },
-          { id: "ddl", label: t("inspector.tab_ddl") },
-        );
-      }
-    }
-    if (rowDetail()) {
-      items.push({ id: "row", label: t("grid.row_details") });
-    }
-    return items;
+  const canEditComment = () => {
+    const cur = target();
+    const c = conn();
+    if (!cur || !c || c.readOnly) return false;
+    if (cur.kind !== "table" || !cur.metadata) return false;
+    return c.dialect === "mysql" || c.dialect === "mariadb" || c.dialect === "postgres";
   };
 
-  const copyDdl = () => {
-    const sql = target()?.ddl;
-    if (!sql) return;
-    void Clipboard.writeText(sql);
-    copied.set(true);
-    setTimeout(() => copied.set(false), 1400);
+  const originalComment = () => {
+    const cur = target();
+    return cur?.metadata?.comment ?? cur?.summary?.comment ?? "";
   };
 
-  return (
-    <View class="flex-1 bg-transparent">
-      <If when={!target() && !rowDetail()}>
-        <View class="flex-1 items-center justify-center gap-2 px-5">
-          <Icon name="info" size={20} tone="muted-foreground" />
-          <Text class="text-center text-xs text-muted-foreground">
-            {t("inspector.empty")}
-          </Text>
-        </View>
-      </If>
+  const currentComment = () => commentDraft() ?? originalComment();
+  const commentDirty = () => canEditComment() && currentComment() !== originalComment();
 
-      <If when={Boolean(target() || rowDetail())}>
-        <View class="flex-1">
-          {/* Compact segmented switcher at top (Navicat style) */}
-          <View class="border-b border-hairline px-2.5 py-1.5">
-            <Tabs
-              glass
-              value={effectiveTab()}
-              onChange={(v) => inspectorActiveTab.set(v as InspectorTabId)}
-              items={tabItems()}
-            />
-          </View>
+  const buildCommentStatements = (): string[] => {
+    const cur = target();
+    if (!cur?.metadata || !commentDirty()) return [];
+    const nextDraft = metadataToDraft(cur.metadata);
+    nextDraft.comment = currentComment() || null;
+    try {
+      return nativeApi.diffTable(cur.metadata, nextDraft).statements;
+    } catch {
+      return [];
+    }
+  };
 
-          {/* Row Details tab (Table Viewer single-row selection) */}
-          <If when={effectiveTab() === "row" ? rowDetail() : null}>
-            {(detail) => (
-              <View class="flex-1">
-                <View class="flex-row items-center gap-3 border-b border-hairline px-3.5 py-3">
-                  <View
-                    class="size-10 shrink-0 items-center justify-center bg-primary/15"
-                    style={{ borderRadius: 9, borderCurve: "continuous" }}
-                  >
-                    <Icon name="file-text" size={18} tone="primary" />
-                  </View>
-                  <View class="min-w-0 flex-1 gap-0.5">
-                    <View class="flex-row items-center gap-1.5">
-                      <Text
-                        class="truncate text-[13px] font-semibold text-foreground"
-                        tooltip={<AppTooltip text={detail().tableName} />}
-                      >
-                        {detail().tableName}
-                      </Text>
-                      <Badge label={`#${detail().rowIndex + 1}`} tone="neutral" />
-                    </View>
-                    <Text
-                      class="truncate font-mono text-[11px] text-muted-foreground"
-                      tooltip={
-                        [detail().connectionName, detail().database, detail().schema].filter(Boolean)
-                          .length > 0 ? (
-                          <AppTooltip
-                            text={[detail().connectionName, detail().database, detail().schema]
-                              .filter(Boolean)
-                              .join(" · ")}
-                            mono
-                          />
-                        ) : undefined
-                      }
-                    >
-                      {[detail().connectionName, detail().database, detail().schema]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </Text>
-                  </View>
-                </View>
+  const discardComment = () => {
+    commentDraft.set(null);
+    commentError.set(null);
+  };
 
-                <Scroll class="flex-1 px-2.5 py-2">
-                  <View class="gap-2">
-                    <Each of={detail().columns} key={(c, i) => `${c.name}:${i}`}>
-                      {(col, idx) => (
-                        <RowDetailField
-                          rowKey={`${detail().tabId}:${detail().rowIndex}`}
-                          column={col()}
-                          cell={detail().values[idx()]}
-                          text={detail().texts[idx()] ?? ""}
-                          dirty={detail().dirtyColumns.has(idx())}
-                          editable={detail().editable}
-                          onEditText={(text) => detail().onEditText(idx(), text)}
-                          onSetNull={() => detail().onEditCell(idx(), { type: "null" })}
-                        />
-                      )}
-                    </Each>
-                  </View>
-                </Scroll>
-              </View>
-            )}
-          </If>
+  const commitComment = async () => {
+    const cur = target();
+    const c = conn();
+    if (!cur?.metadata || !c || !commentDirty()) return;
+    const statements = buildCommentStatements();
+    if (statements.length === 0) return;
+    const allowed = await guardWriteAction({
+      connection: c,
+      actionLabel: t("safe_mode.action_schema_change", { table: cur.name }),
+      sqlStatements: statements,
+      riskLevel: "ddl",
+      onBlocked: (msg) => commentError.set(msg),
+    });
+    if (!allowed) return;
+    savingComment.set(true);
+    commentError.set(null);
+    try {
+      const nextDraft = metadataToDraft(cur.metadata);
+      nextDraft.comment = currentComment() || null;
+      await nativeApi.applyTableDraft(
+        c.id,
+        cur.metadata,
+        nextDraft,
+        cur.database ?? c.database ?? null,
+      );
+      commentDraft.set(null);
+      await inspectObject(
+        cur.connectionId,
+        cur.database,
+        cur.schema,
+        "table",
+        cur.name,
+        cur.summary ? { ...cur.summary, comment: nextDraft.comment } : undefined,
+        true,
+      );
+      await refreshAllObjects(
+        cur.connectionId,
+        cur.database ?? c.database ?? null,
+        cur.schema ?? null,
+      );
+    } catch (err) {
+      commentError.set(err instanceof Error ? err.message : String(err));
+    } finally {
+      savingComment.set(false);
+    }
+  };
 
-          {/* Object Inspector tabs (General / Fields / DDL) */}
-          <If when={effectiveTab() !== "row" ? target() : null}>
-            {(item) => (
-              <View class="flex-1">
-                {/* Navicat-style prominent object hero header */}
-                <View class="flex-row items-center gap-3 border-b border-hairline px-3.5 py-3">
-                  <View
-                    class="size-10 shrink-0 items-center justify-center bg-primary/15"
-                    style={{ borderRadius: 9, borderCurve: "continuous" }}
-                  >
-                    <Icon name={iconForTarget(item().kind, item().dialect)} size={18} tone="primary" />
-                  </View>
-                  <View class="min-w-0 flex-1 gap-0.5">
-                    <Text
-                      class="truncate text-[13px] font-semibold text-foreground"
-                      tooltip={<AppTooltip text={item().name} />}
-                    >
-                      {item().name}
-                    </Text>
-                    <Text
-                      class="truncate font-mono text-[11px] text-muted-foreground"
-                      tooltip={
-                        [conn()?.name, item().database, item().schema].filter(Boolean).length > 0 ? (
-                          <AppTooltip
-                            text={[conn()?.name, item().database, item().schema]
-                              .filter(Boolean)
-                              .join(" · ")}
-                            mono
-                          />
-                        ) : undefined
-                      }
-                    >
-                      {[conn()?.name, item().database, item().schema].filter(Boolean).join(" · ")}
-                    </Text>
-                  </View>
-                  <If when={Boolean(item().loading)}>
-                    <LoadingIndicator />
-                  </If>
-                </View>
-
-                {/* General tab */}
-                <If when={effectiveTab() === "general"}>
-                  <If when={Boolean(item().loading) && !item().metadata && item().kind === "table"}>
-                    <LoadingOverlay label={t("app.loading")} />
-                  </If>
-                  <If when={!item().loading || Boolean(item().metadata) || item().kind !== "table"}>
-                    <Scroll class="flex-1 px-3.5 py-3">
-                      <View class="gap-2.5">
-                        <MetaRow label={t("inspector.prop_dialect")} value={item().dialect.toUpperCase()} />
-                        <If when={item().dialect === "redis" && conn()?.redis}>
-                          <>
-                            <MetaRow
-                              label={t("connection.redis_mode")}
-                              value={(conn()?.redis?.mode ?? "standalone").toUpperCase()}
-                            />
-                            <MetaRow
-                              label={t("connection.redis_key_separator")}
-                              value={conn()?.redis?.keySeparator || ":"}
-                              mono
-                            />
-                          </>
-                        </If>
-                        <If when={status()?.version}>
-                          {(ver) => <MetaRow label={t("inspector.prop_version")} value={ver()} mono />}
-                        </If>
-                        <If when={item().metadata?.engine || item().summary?.engine}>
-                          {(eng) => <MetaRow label={t("inspector.prop_engine")} value={eng()} />}
-                        </If>
-                        <If when={item().summary?.rowCount != null}>
-                          <MetaRow
-                            label={t("inspector.prop_rows")}
-                            value={(item().summary?.rowCount ?? 0).toLocaleString()}
-                            mono
-                          />
-                        </If>
-                        <If when={item().metadata?.owner}>
-                          {(owner) => <MetaRow label={t("designer.table_owner_label")} value={owner()} mono />}
-                        </If>
-                        <If when={item().metadata?.collation}>
-                          {(col) => <MetaRow label={t("inspector.prop_collation")} value={col()} mono />}
-                        </If>
-                        <If when={item().metadata?.comment || item().summary?.comment}>
-                          {(cmt) => <MetaRow label={t("inspector.prop_comment")} value={cmt()} />}
-                        </If>
-                        <If when={item().metadata}>
-                          {(meta) => (
-                            <>
-                              <MetaRow label={t("designer.tab_columns")} value={String(meta().columns.length)} mono />
-                              <MetaRow label={t("designer.tab_indexes")} value={String(meta().indexes.length)} mono />
-                              <MetaRow label={t("designer.tab_foreign_keys")} value={String(meta().foreignKeys.length)} mono />
-                            </>
-                          )}
-                        </If>
-                      </View>
-                    </Scroll>
-                  </If>
-                </If>
-
-                {/* DDL tab */}
-                <If when={effectiveTab() === "ddl"}>
-                  <View class="flex-1">
-                    <View class="flex-row items-center justify-between border-b border-hairline px-3 py-1">
-                      <Text class="text-[11px] text-muted-foreground">{t("inspector.tab_ddl")}</Text>
-                      <View class="flex-row items-center gap-0.5">
-                        <IconButton
-                          icon="wrap-text"
-                          size="xs"
-                          variant={ddlWrap() ? "secondary" : "ghost"}
-                          accessibilityLabel={t("inspector.toggle_wrap")}
-                          tooltip={t("inspector.toggle_wrap")}
-                          onPress={() => ddlWrap.update((v) => !v)}
-                        />
-                        <IconButton
-                          icon={copied() ? "check" : "copy"}
-                          size="xs"
-                          accessibilityLabel={t("inspector.copy_ddl")}
-                          tooltip={t("inspector.copy_ddl")}
-                          onPress={copyDdl}
-                        />
-                      </View>
-                    </View>
-                    <If when={Boolean(item().loading || item().ddlLoading) && !item().ddl}>
-                      <LoadingOverlay label={t("app.loading")} />
-                    </If>
-                    <If when={item().ddl}>
-                      {(sql) => (
-                        <CodeEditor
-                          value={sql()}
-                          language="sql"
-                          readOnly
-                          lineNumbers={false}
-                          softWrap={ddlWrap()}
-                          class="flex-1"
-                        />
-                      )}
-                    </If>
-                    <If when={!item().loading && !item().ddlLoading && !item().ddl}>
-                      <View class="flex-1 items-center justify-center px-4">
-                        <Text class="text-xs text-muted-foreground">
-                          {t("inspector.no_ddl")}
-                        </Text>
-                      </View>
-                    </If>
-                  </View>
-                </If>
-
-                {/* Fields tab */}
-                <If when={effectiveTab() === "fields"}>
-                  <If when={Boolean(item().loading) && !item().metadata}>
-                    <LoadingOverlay label={t("app.loading")} />
-                  </If>
-                  <If when={!item().loading || Boolean(item().metadata)}>
-                    <Scroll class="flex-1 px-2.5 py-2">
-                      <If when={(item().metadata?.columns.length ?? 0) > 0}>
-                        <View class="gap-1.5">
-                          <Each of={item().metadata?.columns ?? []} key={(c) => c.name}>
-                            {(col) => (
-                              <View
-                                class="border border-hairline bg-foreground/8 px-2.5 py-1.5"
-                                style={{ borderRadius: 7, borderCurve: "continuous" }}
-                              >
-                                <View class="flex-row items-center justify-between gap-2">
-                                  <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-                                    <Text
-                                      class="truncate text-xs font-medium text-foreground"
-                                      tooltip={<AppTooltip text={col().name} mono />}
-                                    >
-                                      {col().name}
-                                    </Text>
-                                    <If when={col().primaryKey}>
-                                      <Badge label="PK" tone="pk" />
-                                    </If>
-                                    <If when={!col().nullable}>
-                                      <Badge label="NN" tone="neutral" />
-                                    </If>
-                                  </View>
-                                  <Text
-                                    class="max-w-28 shrink-0 truncate font-mono text-[11px] text-muted-foreground"
-                                    tooltip={<AppTooltip text={col().dataType} mono />}
-                                  >
-                                    {col().dataType}
-                                  </Text>
-                                </View>
-                                <If when={col().defaultValue || col().comment}>
-                                  <Text
-                                    class="mt-0.5 truncate font-mono text-[10.5px] text-muted-foreground"
-                                    tooltip={
-                                      <AppTooltip
-                                        text={[
-                                          col().defaultValue
-                                            ? `DEFAULT ${col().defaultValue}`
-                                            : null,
-                                          col().comment,
-                                        ]
-                                          .filter(Boolean)
-                                          .join(" · ")}
-                                        mono
-                                      />
-                                    }
-                                  >
-                                    {[
-                                      col().defaultValue ? `DEFAULT ${col().defaultValue}` : null,
-                                      col().comment,
-                                    ]
-                                      .filter(Boolean)
-                                      .join(" · ")}
-                                  </Text>
-                                </If>
-                              </View>
-                            )}
-                          </Each>
-                        </View>
-                      </If>
-                      <If when={(item().metadata?.columns.length ?? 0) === 0}>
-                        <View class="items-center justify-center py-8">
-                          <Text class="text-xs text-muted-foreground">{t("common.no_results")}</Text>
-                        </View>
-                      </If>
-                    </Scroll>
-                  </If>
-                </If>
-              </View>
-            )}
-          </If>
-        </View>
-      </If>
-    </View>
-  );
-}
-
-function RowDetailField(props: {
-  rowKey: string;
-  column: ResultColumn;
-  cell: CellValue | undefined;
-  text: string;
-  dirty: boolean;
-  editable: boolean;
-  onEditText: (text: string) => void;
-  onSetNull: () => void;
-}) {
-  const isNull = () => !props.cell || props.cell.type === "null";
-  const isBytes = () => props.cell?.type === "bytes";
-  const cellDisplay = () => (isNull() ? "" : props.text);
-  const typeVis = () => classifyColumnType(props.column.dataType);
-  const draft = signal(cellDisplay());
-  let lastRowKey = props.rowKey;
-
-  // Keep draft synced when switching rows or when edited externally (grid edit / Set NULL / discard).
   effect(() => {
-    const rk = props.rowKey;
-    const ext = cellDisplay();
-    if (rk !== lastRowKey) {
-      lastRowKey = rk;
-      draft.set(ext);
+    const cur = target();
+    const c = conn();
+    if (!cur || !c || !commentDirty()) {
+      setObjectDetailsStagedChanges(null);
       return;
     }
-    if (ext !== draft()) {
-      draft.set(ext);
-    }
+    const stmts = buildCommentStatements();
+    setObjectDetailsStagedChanges({
+      tabId: `object-details:${targetKey()}`,
+      connectionId: c.id,
+      database: cur.database ?? c.database ?? null,
+      count: stmts.length,
+      applying: savingComment(),
+      getPreviewSql: buildCommentStatements,
+      discard: discardComment,
+      undo: discardComment,
+      commit: commitComment,
+    });
   });
 
-  const isMultiline = () => {
-    const val = draft();
-    return val.includes("\n") || val.length > 64 || typeVis().kind === "json";
+  cleanup(() => {
+    setObjectDetailsStagedChanges(null);
+  });
+
+  const rows = () => {
+    const cur = target();
+    if (!cur) return [];
+    const meta = cur.metadata;
+    const sum = cur.summary;
+    const items: Array<{ label: string; value: string; editableComment?: boolean }> = [];
+    if (cur.name) items.push({ label: "name", value: cur.name });
+    const engine = meta?.engine ?? sum?.engine;
+    if (engine) items.push({ label: "engine", value: engine });
+    const rowCount = sum?.rowCount;
+    if (rowCount != null) items.push({ label: "row_count", value: String(rowCount) });
+    const collation = meta?.collation;
+    if (collation) items.push({ label: "collation", value: collation });
+    const comment = currentComment();
+    if (canEditComment() || comment) {
+      items.push({ label: "comment", value: comment, editableComment: canEditComment() });
+    }
+    if (meta?.columns) items.push({ label: "columns", value: String(meta.columns.length) });
+    if (meta?.indexes) items.push({ label: "indexes", value: String(meta.indexes.length) });
+    if (meta?.foreignKeys) {
+      items.push({ label: "foreign_keys", value: String(meta.foreignKeys.length) });
+    }
+    if (conn()?.dialect) items.push({ label: "dialect", value: conn()!.dialect.toUpperCase() });
+    if (status()?.version) items.push({ label: "server_version", value: status()!.version });
+    const q = props.query.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (item) =>
+        item.label.toLowerCase().includes(q) || item.value.toLowerCase().includes(q),
+    );
   };
 
   return (
-    <View
-      class={`gap-1.5 border px-2.5 py-2 ${
-        props.dirty ? "border-warning/60 bg-dirty/35" : "border-hairline bg-foreground/8"
-      }`}
-      style={{ borderRadius: 7, borderCurve: "continuous" }}
-    >
-      <View class="flex-row items-center justify-between gap-2">
-        <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-          <Text
-            class="truncate text-xs font-medium text-foreground"
-            tooltip={<AppTooltip text={props.column.name} mono />}
-          >
-            {props.column.name}
-          </Text>
-          <If when={props.column.primaryKey}>
-            <Badge label="PK" tone="pk" />
-          </If>
-          <If when={!props.column.primaryKey && props.column.foreignKey}>
-            <Badge label="FK" tone="fk" />
-          </If>
-          <If when={!props.column.nullable}>
-            <Badge label="NN" tone="neutral" />
-          </If>
-        </View>
-        <View
-          class="max-w-28 shrink-0 flex-row items-center gap-1 overflow-hidden"
-          tooltip={<AppTooltip text={props.column.dataType} mono />}
-        >
-          <Icon name={typeVis().icon} size={10} class={typeVis().textClass} />
-          <Text class={`truncate font-mono text-[10.5px] ${typeVis().textClass}`}>
-            {props.column.dataType}
-          </Text>
-        </View>
-      </View>
-
-      <If when={Boolean(props.column.comment?.trim())}>
-        <Text
-          class="truncate text-[10.5px] text-muted-foreground"
-          tooltip={<AppTooltip text={props.column.comment!.trim()} />}
-        >
-          {props.column.comment}
-        </Text>
+    <View testID="details-object-overview" class="gap-2.5 p-2.5">
+      <If when={commentError()}>
+        {(err) => (
+          <ErrorBanner message={err()} variant="inline" onDismiss={() => commentError.set(null)} />
+        )}
       </If>
-
-      <If when={!props.editable || isBytes()}>
-        <Text
-          class={`font-mono text-xs ${
-            isNull() ? "italic text-muted-foreground/70" : "text-foreground"
-          }`}
-        >
-          {isNull() ? "NULL" : props.text}
-        </Text>
-      </If>
-
-      <If when={props.editable && !isBytes()}>
-        <View class="flex-row items-start gap-1">
-          <TextInput
-            glass
-            value={draft()}
-            size="xs"
-            monospace
-            multiline={isMultiline()}
-            placeholder={isNull() ? "NULL" : undefined}
-            accessibilityLabel={props.column.name}
-            onChange={(val) => {
-              draft.set(val);
-              props.onEditText(val);
-            }}
-            class="flex-1"
-          />
-          <If when={!isNull()}>
-            <Button
-              size="xs"
-              variant="ghost"
-              label="NULL"
-              onPress={() => {
-                draft.set("");
-                props.onSetNull();
-              }}
-            />
-          </If>
-        </View>
-      </If>
+      <Each of={rows()} key={(item) => item.label}>
+        {(item) => {
+          const isEditableComment = () => Boolean(item().editableComment);
+          const isDirty = () => isEditableComment() && commentDirty();
+          return (
+            <DetailField label={item().label} dirty={isDirty()}>
+              <TextInput
+                testID={isEditableComment() ? "details-object-comment-input" : undefined}
+                size="xs"
+                monospace={item().label !== "comment"}
+                readonly={!isEditableComment()}
+                value={item().value}
+                placeholder={isEditableComment() ? "EMPTY" : ""}
+                class={isDirty() ? DIRTY_INPUT_CLS : ""}
+                onChange={(val) => {
+                  if (isEditableComment()) commentDraft.set(val);
+                }}
+                accessibilityLabel={item().label}
+              />
+            </DetailField>
+          );
+        }}
+      </Each>
     </View>
   );
 }
 
-function MetaRow(props: { label: string; value: string; mono?: boolean }) {
+/**
+ * TablePlus-style contextual Details panel:
+ * - Data row selected -> editable field list (Image 2)
+ * - Structure column selected -> editable column properties (Image 3)
+ * - Index item selected -> editable index properties (Image 4)
+ * - Sidebar table/object selected -> table overview fields (Image 5)
+ */
+export function InspectorPanel() {
+  const search = signal("");
+  const ctx = () => detailsContext();
+  const hasAnyTarget = () => Boolean(ctx() || inspectorTarget());
+
   return (
-    <View class="gap-0.5">
-      <Text class="text-[11px] text-muted-foreground">{props.label}</Text>
-      <Text class={`text-xs font-medium text-foreground ${props.mono ? "font-mono" : ""}`}>
-        {props.value}
-      </Text>
+    <View class="flex-1 bg-transparent" testID="inspector-panel">
+      <View class="border-b border-hairline px-2.5 py-2">
+        <SearchInput
+          value={search()}
+          onChange={(v: string) => search.set(v)}
+          placeholder={t("details.search_fields")}
+          class="w-full"
+        />
+      </View>
+
+      <If
+        when={hasAnyTarget()}
+        else={
+          <View class="flex-1 items-center justify-center gap-2 p-6">
+            <Icon name="info" size={22} />
+            <Text class="text-center text-xs text-muted-foreground">
+              {t("inspector.empty")}
+            </Text>
+          </View>
+        }
+      >
+        <Scroll class="flex-1">
+          <If when={ctx()?.kind === "data-row"}>
+            <DataRowDetails ctx={ctx() as DataRowDetailsContext} query={search()} />
+          </If>
+          <If when={ctx()?.kind === "structure-column"}>
+            <StructureColumnDetails
+              ctx={ctx() as StructureColumnDetailsContext}
+              query={search()}
+            />
+          </If>
+          <If when={ctx()?.kind === "index-item"}>
+            <IndexItemDetails ctx={ctx() as IndexItemDetailsContext} query={search()} />
+          </If>
+          <If when={!ctx()}>
+            <ObjectDetails query={search()} />
+          </If>
+        </Scroll>
+      </If>
     </View>
   );
 }

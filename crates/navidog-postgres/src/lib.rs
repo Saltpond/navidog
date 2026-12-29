@@ -922,7 +922,8 @@ impl Session for PostgresSession {
                         tn.nspname, \
                         a.atttypmod, \
                         te.typname, \
-                        ten.nspname \
+                        ten.nspname, \
+                        coll.collname \
                  FROM pg_attribute a \
                  JOIN pg_class c ON c.oid = a.attrelid \
                  JOIN pg_namespace n ON n.oid = c.relnamespace \
@@ -931,6 +932,7 @@ impl Session for PostgresSession {
                  LEFT JOIN pg_type te ON te.oid = t.typelem \
                  LEFT JOIN pg_namespace ten ON ten.oid = te.typnamespace \
                  LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
+                 LEFT JOIN pg_collation coll ON coll.oid = a.attcollation AND a.attcollation <> 0 \
                  WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped \
                  ORDER BY a.attnum",
                 &[&sc, &table],
@@ -973,6 +975,8 @@ impl Session for PostgresSession {
                     type_scale,
                     None,
                 );
+                let col_collation: Option<String> = r.get(12);
+                let col_collation = col_collation.filter(|c| !c.is_empty() && c != "default");
                 ColumnInfo {
                     primary_key: pk_cols.contains(&name),
                     name,
@@ -983,6 +987,13 @@ impl Session for PostgresSession {
                     type_scale,
                     type_suffix: None,
                     identity_kind,
+                    character_set: None,
+                    collation: col_collation,
+                    extra: if auto_increment {
+                        Some("auto_increment".to_owned())
+                    } else {
+                        None
+                    },
                     nullable: r.get(2),
                     auto_increment,
                     default_value,
@@ -1156,6 +1167,7 @@ impl Session for PostgresSession {
                 timing: String::new(),
                 event: String::new(),
                 body: r.get(1),
+                created: None,
             })
             .collect();
 

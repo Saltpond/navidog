@@ -87,7 +87,7 @@ common:
 
 shell:
   sidebar_title: 连接
-  inspector_title: 信息
+  inspector_title: 详情
   no_tabs_title: 暂无打开的标签页
   no_tabs_hint: 在左侧双击任意数据表打开，或按 %{shortcut} 快速跳转到数据库对象。
   status_connected: 已连接
@@ -348,6 +348,8 @@ navigator:
   action_new_schema: 新建模式 (Schema)…
   action_new_query: 新建查询
   action_new_table: 新建表
+  action_new_view: 新建视图
+  action_new_function: 新建函数/存储过程
   action_open_table: 打开表
   action_design_table: 设计表
   action_open_designer: 设计对象
@@ -602,6 +604,8 @@ designer:
   col_comment: 注释
   add_column: 添加字段
   insert_column: 插入字段
+  set_pk: 设为主键
+  unset_pk: 取消主键
   delete_column: 删除字段
   field_properties: 字段属性
   move_up: 上移
@@ -643,6 +647,12 @@ designer:
   trigger_properties: 触发器定义
   triggers_count: "%{count} 个触发器"
   add_trigger: 添加触发器
+  add_trigger_short: 触发器
+  manual_input: 手动输入…
+  advanced_input: 高级输入…
+  no_row_selected: 未选择行
+  ddl_draft_badge: 草稿
+  ddl_estimated_rows: "预计行数 %{count}"
   table_name_label: 表名
   table_name_short: 表名
   primary_short: 主键
@@ -1041,5 +1051,21 @@ command_logger:
   sql_detail: SQL 详情
   copy_sql: 复制 SQL
   open_in_query: 在查询台打开
+
+connection_info:
+  title: 连接信息
+  server: 服务器
+  host: 主机
+  driver: 驱动
+  db: 数据库
+  user: 用户
+  cipher: 加密
+  insecure_no_cipher: 未加密（无证书）
+  theme: 主题
+  disconnect: 断开连接
+  reconnect: 重新连接
+
+details:
+  search_fields: 查找字段…
 
 

@@ -87,7 +87,7 @@ common:
 
 shell:
   sidebar_title: Connections
-  inspector_title: Inspector
+  inspector_title: Details
   no_tabs_title: No open editors
   no_tabs_hint: Double-click a table in the sidebar, or press %{shortcut} to jump to any object.
   status_connected: Connected
@@ -348,6 +348,8 @@ navigator:
   action_new_schema: New Schema…
   action_new_query: New Query
   action_new_table: New Table
+  action_new_view: New View
+  action_new_function: New Function/Procedure
   action_open_table: Open Table
   action_design_table: Design Table
   action_open_designer: Design Object
@@ -602,6 +604,8 @@ designer:
   col_comment: Comment
   add_column: Add Field
   insert_column: Insert Field
+  set_pk: Set as Primary Key
+  unset_pk: Remove Primary Key
   delete_column: Delete Field
   field_properties: Field Properties
   move_up: Move Up
@@ -643,6 +647,12 @@ designer:
   trigger_properties: Trigger Definition
   triggers_count: "%{count} trigger(s)"
   add_trigger: Add Trigger
+  add_trigger_short: Trigger
+  manual_input: Manual input…
+  advanced_input: Advanced…
+  no_row_selected: No row selected
+  ddl_draft_badge: Draft
+  ddl_estimated_rows: "Estimated rows %{count}"
   table_name_label: Table Name
   table_name_short: Name
   primary_short: Primary
@@ -1041,6 +1051,22 @@ command_logger:
   sql_detail: Executed SQL
   copy_sql: Copy SQL
   open_in_query: Open in Query
+
+connection_info:
+  title: Connection Info
+  server: Server
+  host: Host
+  driver: Driver
+  db: DB
+  user: User
+  cipher: Cipher
+  insecure_no_cipher: Insecure (no cipher)
+  theme: Theme
+  disconnect: Disconnect
+  reconnect: Reconnect
+
+details:
+  search_fields: Search field…
 
 
 

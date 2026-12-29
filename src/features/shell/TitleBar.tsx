@@ -8,22 +8,36 @@ import {
   Icon,
   IconButton,
   Popover,
+  RefreshButton,
+  Select,
   Separator,
 } from "../../components";
 import type { SafeMode } from "../../lib/native";
-import { SHORTCUTS, shortcutLabel, triggerNewQuery } from "../../lib/shortcuts";
+import {
+  SHORTCUTS,
+  shortcutLabel,
+  triggerActiveRefresh,
+  triggerNewQuery,
+} from "../../lib/shortcuts";
 import { getTabStagedChanges } from "../../stores/activeChanges";
 import {
   connectedStatus,
+  connectToConnection,
+  disconnectConnection,
   getConnectionById,
+  openEditConnectionDialog,
   openQueryTabForConnection,
   openRedisBrowserTab,
   openRedisConsoleTab,
   openRedisInfoTab,
   openRedisMonitorTab,
   openRedisPubSubTab,
+  refreshAllObjects,
+  refreshDatabases,
   saveConnectionConfig,
 } from "../../stores/connections";
+import { settings, updateSettings } from "../../stores/settings";
+import type { AppearanceMode } from "../../theme/accents";
 import { effectiveSafeMode } from "../../stores/safeMode";
 import {
   commandLoggerOpen,
@@ -52,6 +66,15 @@ const PILL_TINTS: Record<string, { bg: string; border: string }> = {
   blue: { bg: "rgba(0, 122, 255, 0.15)", border: "rgba(0, 122, 255, 0.30)" },
   purple: { bg: "rgba(175, 82, 222, 0.15)", border: "rgba(175, 82, 222, 0.30)" },
 };
+
+const CONNECTION_SWATCHES: Array<{ id: string; hex: string }> = [
+  { id: "green", hex: "#A7E3A1" },
+  { id: "", hex: "#9CA3AF" },
+  { id: "blue", hex: "#9EC5FE" },
+  { id: "amber", hex: "#FDE68A" },
+  { id: "red", hex: "#FECACA" },
+  { id: "purple", hex: "#DDD6FE" },
+];
 
 const SAFE_MODE_OPTIONS = [
   { value: "silent" as SafeMode, label: () => t("safe_mode.option_silent") },
@@ -104,6 +127,9 @@ export function TitleBar(props: { session?: WorkspaceSession } = {}) {
   const isMac = platform.os === "macos";
   const previewPopoverOpen = signal(false);
   const safeModePopoverOpen = signal(false);
+  const connInfoPopoverOpen = signal(false);
+  const reconnecting = signal(false);
+  const refreshing = signal(false);
 
   const activeConn = () => getConnectionById(session.activeConnectionId());
   const activeStatus = () => {
@@ -157,6 +183,69 @@ export function TitleBar(props: { session?: WorkspaceSession } = {}) {
     if (!c) return;
     saveConnectionConfig({ ...c, safeMode: mode });
     safeModePopoverOpen.set(false);
+  };
+
+  const setConnectionColor = (colorId: string) => {
+    const c = activeConn();
+    if (!c) return;
+    saveConnectionConfig({ ...c, color: colorId || null });
+  };
+
+  const handleDisconnect = () => {
+    const c = activeConn();
+    if (!c) return;
+    disconnectConnection(c.id);
+    connInfoPopoverOpen.set(false);
+  };
+
+  const handleReconnect = async () => {
+    const c = activeConn();
+    if (!c || reconnecting()) return;
+    reconnecting.set(true);
+    try {
+      disconnectConnection(c.id);
+      await connectToConnection(c.id);
+      connInfoPopoverOpen.set(false);
+    } finally {
+      reconnecting.set(false);
+    }
+  };
+
+  const handleEditConnection = () => {
+    const c = activeConn();
+    if (!c) return;
+    connInfoPopoverOpen.set(false);
+    openEditConnectionDialog(c.id);
+  };
+
+  const handleToolbarRefresh = () => {
+    refreshing.set(true);
+    try {
+      const tab = activeTab();
+      if (tab?.kind === "table" || tab?.kind === "table-designer") {
+        triggerActiveRefresh();
+      }
+      const c = activeConn();
+      const db = session.activeDatabase() ?? c?.database ?? null;
+      if (c && isLiveConn()) {
+        void refreshDatabases(c.id);
+        if (db && c.dialect !== "redis") {
+          const sc = c.dialect === "postgres" ? session.activeSchema() ?? "public" : null;
+          void refreshAllObjects(c.id, db, sc);
+        }
+      }
+    } finally {
+      setTimeout(() => refreshing.set(false), 400);
+    }
+  };
+
+  const cipherLabel = () => {
+    const c = activeConn();
+    if (!c) return "";
+    if (!c.ssl?.enabled || c.ssl.mode === "disable") {
+      return t("connection_info.insecure_no_cipher");
+    }
+    return `TLS (${c.ssl.mode})`;
   };
 
   const clusterStyle = {
@@ -458,34 +547,217 @@ export function TitleBar(props: { session?: WorkspaceSession } = {}) {
           </If>
         </View>
 
-        {/* Center TablePlus tinted status & quick-jump capsule */}
-        <Button
-          testID="titlebar-status-pill"
-          variant="ghost"
-          size="sm"
-          onPress={() => quickOpenOpen.set(true)}
-          accessibilityLabel={t("menu.quick_open")}
-          tooltip={
-            <AppTooltip
-              text={`${centerPillText() ?? t("command.quick_open_placeholder")} (${shortcutLabel(SHORTCUTS.quickOpen)})`}
-            />
+        {/* Center TablePlus tinted status pill + ConnectionInfo popover */}
+        <If
+          when={Boolean(activeConn())}
+          else={
+            <Button
+              testID="titlebar-status-pill"
+              variant="ghost"
+              size="sm"
+              onPress={() => quickOpenOpen.set(true)}
+              accessibilityLabel={t("menu.quick_open")}
+              tooltip={
+                <AppTooltip
+                  text={`${t("command.quick_open_placeholder")} (${shortcutLabel(SHORTCUTS.quickOpen)})`}
+                />
+              }
+              class="mx-3 h-8 min-w-36 flex-1 justify-start border border-border/60 bg-secondary/70 px-3 hover:bg-accent/70"
+              style={clusterStyle}
+            >
+              <Text class="flex-1 truncate font-mono text-[11.5px] text-muted-foreground">
+                {t("command.quick_open_placeholder")}
+              </Text>
+            </Button>
           }
-          class="mx-3 h-8 min-w-36 flex-1 justify-start border border-border/60 bg-secondary/70 px-3 hover:bg-accent/70"
-          style={{
-            ...clusterStyle,
-            ...(pillTint()
-              ? { backgroundColor: pillTint()!.bg, borderColor: pillTint()!.border }
-              : {}),
-          }}
         >
-          <Text
-            class={`flex-1 truncate font-mono text-[11.5px] ${
-              centerPillText() ? "font-medium text-foreground" : "text-muted-foreground"
-            }`}
-          >
-            {centerPillText() ?? t("command.quick_open_placeholder")}
-          </Text>
-        </Button>
+          <View class="mx-3 min-w-36 flex-1">
+            <Popover
+              open={connInfoPopoverOpen()}
+              onOpenChange={(open) => connInfoPopoverOpen.set(open)}
+              align="center"
+              class="w-[340px] p-3"
+              trigger={
+                <Button
+                  testID="titlebar-status-pill"
+                  variant="ghost"
+                  size="sm"
+                  onPress={() => {}}
+                  accessibilityLabel={t("connection_info.title")}
+                  tooltip={
+                    <AppTooltip text={centerPillText() ?? t("connection_info.title")} />
+                  }
+                  class="h-8 w-full justify-start border border-border/60 bg-secondary/70 px-3 hover:bg-accent/70"
+                  style={{
+                    ...clusterStyle,
+                    ...(pillTint()
+                      ? { backgroundColor: pillTint()!.bg, borderColor: pillTint()!.border }
+                      : {}),
+                  }}
+                >
+                  <Text class="flex-1 truncate font-mono text-[11.5px] font-medium text-foreground">
+                    {centerPillText()}
+                  </Text>
+                </Button>
+              }
+            >
+              <If when={activeConn()}>
+                {(c) => (
+                  <View testID="connection-info-popover" class="gap-3">
+                    {/* Color bar & swatches */}
+                    <View class="flex-row items-center gap-2">
+                      <View
+                        class="h-5 flex-1 rounded-full border border-border/70"
+                        style={{
+                          backgroundColor: pillTint()?.bg ?? "rgba(156, 163, 175, 0.2)",
+                          borderColor: pillTint()?.border,
+                        }}
+                      />
+                      <View class="flex-row items-center gap-1.5">
+                        <Each of={CONNECTION_SWATCHES} key={(sw) => sw.id || "none"}>
+                          {(sw) => {
+                            const isPicked = () => (c().color ?? "") === sw().id;
+                            return (
+                              <View
+                                testID={`conn-swatch-${sw().id || "none"}`}
+                                class={`size-5 cursor-pointer rounded-[5px] border ${
+                                  isPicked() ? "border-foreground" : "border-border/60"
+                                }`}
+                                style={{ backgroundColor: sw().hex }}
+                                onPress={() => setConnectionColor(sw().id)}
+                              />
+                            );
+                          }}
+                        </Each>
+                      </View>
+                    </View>
+
+                    {/* Server / Host card */}
+                    <View
+                      class="gap-1.5 border border-border/70 bg-card/80 px-3 py-2"
+                      style={{ borderRadius: 8, borderCurve: "continuous" }}
+                    >
+                      <View class="flex-row items-center gap-2">
+                        <Text class="w-14 text-right text-xs text-muted-foreground">
+                          {t("connection_info.server")}
+                        </Text>
+                        <Text class="flex-1 truncate font-mono text-xs text-foreground">
+                          {c().dialect === "sqlite"
+                            ? (c().sqlitePath ?? ":memory:")
+                            : c().host}
+                        </Text>
+                      </View>
+                      <View class="flex-row items-center gap-2">
+                        <Text class="w-14 text-right text-xs text-muted-foreground">
+                          {t("connection_info.host")}
+                        </Text>
+                        <Text class="flex-1 truncate font-mono text-xs text-foreground">
+                          {c().dialect === "sqlite"
+                            ? "Local File"
+                            : `${c().host}${c().port ? `:${c().port}` : ""}`}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {/* Driver / DB / User / Cipher card */}
+                    <View
+                      class="gap-1.5 border border-border/70 bg-card/80 px-3 py-2"
+                      style={{ borderRadius: 8, borderCurve: "continuous" }}
+                    >
+                      <View class="flex-row items-center gap-2">
+                        <Text class="w-14 text-right text-xs text-muted-foreground">
+                          {t("connection_info.driver")}
+                        </Text>
+                        <Text class="flex-1 truncate font-mono text-xs text-foreground">
+                          {activeStatus()?.version
+                            ? `${dialectLabel(c().dialect)} ${activeStatus()!.version}`
+                            : dialectLabel(c().dialect)}
+                        </Text>
+                      </View>
+                      <View class="flex-row items-center gap-2">
+                        <Text class="w-14 text-right text-xs text-muted-foreground">
+                          {t("connection_info.db")}
+                        </Text>
+                        <Text class="flex-1 truncate font-mono text-xs text-foreground">
+                          {session.activeDatabase() ?? c().database ?? "—"}
+                        </Text>
+                      </View>
+                      <View class="flex-row items-center gap-2">
+                        <Text class="w-14 text-right text-xs text-muted-foreground">
+                          {t("connection_info.user")}
+                        </Text>
+                        <Text class="flex-1 truncate font-mono text-xs text-foreground">
+                          {c().username || "—"}
+                        </Text>
+                      </View>
+                      <View class="flex-row items-center gap-2">
+                        <Text class="w-14 text-right text-xs text-muted-foreground">
+                          {t("connection_info.cipher")}
+                        </Text>
+                        <Text class="flex-1 truncate font-mono text-xs text-foreground">
+                          {cipherLabel()}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {/* Theme selector */}
+                    <View class="flex-row items-center gap-2 px-1">
+                      <Text class="w-16 text-right text-xs text-muted-foreground">
+                        {t("connection_info.theme")}
+                      </Text>
+                      <View class="flex-1">
+                        <Select
+                          size="xs"
+                          accessibilityLabel={t("connection_info.theme")}
+                          value={settings().appearance}
+                          onChange={(v: string | null) => {
+                            if (v === "system" || v === "light" || v === "dark") {
+                              updateSettings({ appearance: v as AppearanceMode });
+                            }
+                          }}
+                          options={[
+                            { value: "system", label: t("settings.appearance_system") },
+                            { value: "light", label: t("settings.appearance_light") },
+                            { value: "dark", label: t("settings.appearance_dark") },
+                          ]}
+                        />
+                      </View>
+                    </View>
+
+                    {/* Action buttons: Disconnect | Reconnect | Edit */}
+                    <View class="flex-row items-center justify-between gap-2 pt-0.5">
+                      <Button
+                        testID="conn-info-disconnect-btn"
+                        size="xs"
+                        variant="secondary"
+                        label={t("connection_info.disconnect")}
+                        disabled={!isLiveConn()}
+                        onPress={handleDisconnect}
+                      />
+                      <View class="flex-row items-center gap-1.5">
+                        <Button
+                          testID="conn-info-reconnect-btn"
+                          size="xs"
+                          variant="secondary"
+                          busy={reconnecting()}
+                          label={t("connection_info.reconnect")}
+                          onPress={() => void handleReconnect()}
+                        />
+                        <Button
+                          testID="conn-info-edit-btn"
+                          size="xs"
+                          variant="secondary"
+                          label={t("common.edit")}
+                          onPress={handleEditConnection}
+                        />
+                      </View>
+                    </View>
+                  </View>
+                )}
+              </If>
+            </Popover>
+          </View>
+        </If>
 
         {/* Trailing utility capsule */}
         <View
@@ -493,6 +765,14 @@ export function TitleBar(props: { session?: WorkspaceSession } = {}) {
           class="mr-3 h-8 shrink-0 flex-row items-center gap-0.5 border border-border/60 bg-secondary/70 p-0.5"
           style={clusterStyle}
         >
+          <RefreshButton
+            loading={refreshing()}
+            size="sm"
+            disabled={!isLiveConn()}
+            accessibilityLabel={t("common.refresh")}
+            tooltip={`${t("common.refresh")} (${shortcutLabel(SHORTCUTS.runQuery)})`}
+            onPress={handleToolbarRefresh}
+          />
           <IconButton
             testID="titlebar-command-logger-btn"
             icon="terminal"

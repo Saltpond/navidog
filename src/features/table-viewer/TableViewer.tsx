@@ -21,10 +21,13 @@ import {
   type FilterCondition,
   type PageResult,
   type SortSpec,
+  type TableDraft,
+  type TableMetadata,
 } from "../../lib/native";
 import { registerGlobalActionHandlers } from "../../lib/shortcuts";
 import { clearTabStagedChanges, setTabStagedChanges } from "../../stores/activeChanges";
 import { activeConnectionId, connectedStatus, connections } from "../../stores/connections";
+import { clearDetailsContextForTab, setDetailsContext } from "../../stores/detailsContext";
 import { guardWriteAction } from "../../stores/safeMode";
 import { settings } from "../../stores/settings";
 import {
@@ -62,10 +65,10 @@ import {
   type DesignerSection,
   type EmbeddedDesignerHandle,
 } from "../designer/TableDesigner";
+import { TableDdlPopover, TableTriggersPopover } from "../designer/TablePopovers";
 import {
   TableBottomBar,
   type IndexSubMode,
-  type StructureSubMode,
   type TableViewMode,
 } from "./TableBottomBar";
 import { TableDialogs } from "./TableDialogs";
@@ -225,6 +228,7 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
     loadSeq++;
     flushTableFiltersPersist();
     clearTabStagedChanges(props.tab.id);
+    clearDetailsContextForTab(props.tab.id);
     filterInputRefs.clear();
     disposeActiveDataset();
   });
@@ -283,9 +287,16 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
 
   // Selection & dialogs
   const selectedRows = signal<number[]>([]);
+  const activeRowIndex = signal<number | null>(null);
   const viewMode = signal<TableViewMode>("data");
-  const structureSubMode = signal<StructureSubMode>("columns");
   const indexSubMode = signal<IndexSubMode>("indexes");
+  const triggersPopoverOpen = signal(false);
+  const ddlPopoverOpen = signal(false);
+  const designerState = signal<{
+    draft: TableDraft | null;
+    metadata: TableMetadata | null;
+    hasChanges: boolean;
+  }>({ draft: null, metadata: null, hasChanges: false });
   let designerHandle: EmbeddedDesignerHandle | null = null;
   const hiddenColumns = signal<Set<string>>(
     new Set(hiddenColumnsCache.get(initialFilterKey) ?? []),
@@ -311,10 +322,30 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
     if (viewMode() === "index") {
       return indexSubMode() === "checks" ? "checks" : "indexes";
     }
-    if (structureSubMode() === "triggers") return "triggers";
-    if (structureSubMode() === "ddl") return "sql";
     return "columns";
   };
+
+  effect(() => {
+    if (viewMode() !== "data" && !isView()) return;
+    if (activeTabId() !== props.tab.id) return;
+    const ds = pageData();
+    const rowIdx = activeRowIndex();
+    if (!ds || rowIdx == null || rowIdx < 0 || rowIdx >= currentRowCount()) return;
+    setDetailsContext({
+      kind: "data-row",
+      tabId: props.tab.id,
+      connectionId: props.tab.connectionId,
+      database: props.tab.database ?? conn()?.database ?? null,
+      schema: props.tab.schema ?? null,
+      tableName: tableName(),
+      datasetId: ds.datasetId,
+      rowIndex: rowIdx,
+      rev: datasetRev(),
+      editable: canEdit() && !loading(),
+      columns: ds.columns,
+      onMutated: applyMutationStats,
+    });
+  });
 
   effect(() => {
     if (viewMode() !== "data" && !isView()) return;
@@ -343,6 +374,7 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
         }
       },
       discard: discardChanges,
+      undo: undoDataChange,
       commit: () => applyStagedChanges(),
     });
   });
@@ -514,6 +546,12 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
     const dsId = pageData()?.datasetId;
     if (dsId == null) return;
     applyMutationStats(nativeApi.discardDatasetChanges(dsId));
+  };
+
+  const undoDataChange = () => {
+    const dsId = pageData()?.datasetId;
+    if (dsId == null) return;
+    applyMutationStats(nativeApi.undoDatasetChange(dsId));
   };
 
   const openSqlPreview = () => {
@@ -704,12 +742,24 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
     filterRows.update((list) => list.map((row) => ({ ...row, enabled })));
   };
 
-  // Register Cmd+S / Cmd+R / Cmd+Enter when this tab is active
+  // Register Cmd+S / Cmd+Z / Cmd+R / Cmd+Enter when this tab is active
   effect(() => {
     if (activeTabId() !== props.tab.id) return;
+    const mode = viewMode();
     registerGlobalActionHandlers({
       onSaveOrApply: () => {
+        if (mode !== "data" && !isView()) {
+          void designerHandle?.apply();
+          return;
+        }
         if (pendingChangeCount() > 0) void applyStagedChanges();
+      },
+      onUndo: () => {
+        if (mode !== "data" && !isView()) {
+          designerHandle?.undo();
+          return;
+        }
+        undoDataChange();
       },
       onRefresh: () => void loadPage(),
       onApplyFilters: () => {
@@ -984,6 +1034,7 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
             onRegisterHandle={(h) => {
               designerHandle = h;
             }}
+            onStateChange={(st) => designerState.set(st)}
             onStructureSaved={() => void loadPage()}
           />
         </View>
@@ -1054,8 +1105,15 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
         editable={canEdit() && !loading()}
         loading={false}
         onDatasetMutated={applyMutationStats}
-        onSelectionChange={(_, multi) => {
+        onSelectionChange={(sel, multi) => {
           selectedRows.set(multi);
+          const picked =
+            multi.length > 0
+              ? multi[multi.length - 1]
+              : sel && "row" in sel && typeof sel.row === "number"
+                ? sel.row
+                : null;
+          activeRowIndex.set(picked);
         }}
         onInspectCell={openValueDrawer}
         onInsertRow={canEdit() ? addNewRow : undefined}
@@ -1069,11 +1127,12 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
         viewMode={viewMode()}
         onViewModeChange={(mode) => {
           viewMode.set(mode);
-          if (mode === "structure") structureSubMode.set("columns");
           if (mode === "index") indexSubMode.set("indexes");
+          if (mode !== "structure") {
+            triggersPopoverOpen.set(false);
+            ddlPopoverOpen.set(false);
+          }
         }}
-        structureSubMode={structureSubMode()}
-        onStructureSubModeChange={(sub) => structureSubMode.set(sub)}
         indexSubMode={indexSubMode()}
         onIndexSubModeChange={(sub) => indexSubMode.set(sub)}
         readOnly={isReadOnlyConn()}
@@ -1082,6 +1141,38 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
         filterOpen={filterOpen()}
         appliedFilterCount={appliedFilters().length}
         onToggleFilter={toggleFilterBar}
+        triggersSlot={
+          <TableTriggersPopover
+            open={triggersPopoverOpen()}
+            onOpenChange={(open) => {
+              if (open) ddlPopoverOpen.set(false);
+              triggersPopoverOpen.set(open);
+            }}
+            dialect={conn()?.dialect ?? "sqlite"}
+            tableName={designerState().draft?.name ?? tableName()}
+            triggers={designerState().draft?.triggers ?? []}
+            readOnly={isReadOnlyConn()}
+            onChangeTriggers={(next) => designerHandle?.setTriggers(next)}
+          />
+        }
+        ddlSlot={
+          <TableDdlPopover
+            open={ddlPopoverOpen()}
+            onOpenChange={(open) => {
+              if (open) triggersPopoverOpen.set(false);
+              ddlPopoverOpen.set(open);
+            }}
+            connectionId={props.tab.connectionId}
+            database={props.tab.database ?? conn()?.database ?? null}
+            schema={props.tab.schema ?? null}
+            tableName={designerState().draft?.name ?? tableName()}
+            dialect={conn()?.dialect ?? "sqlite"}
+            draft={designerState().draft}
+            metadata={designerState().metadata}
+            hasPendingChanges={designerState().hasChanges}
+            estimatedRows={totalRows()}
+          />
+        }
         columnsPickerSlot={
           allColumns().length > 0 ? (
             <Popover
@@ -1178,7 +1269,6 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
         onAddRow={addNewRow}
         onAddColumn={() => designerHandle?.addColumn()}
         onAddIndex={() => designerHandle?.addIndex()}
-        onRefresh={() => void loadPage()}
         onPrevPage={() => page.update((p) => Math.max(1, p - 1))}
         onNextPage={() => page.update((p) => p + 1)}
         onPageSizeChange={(size) => {

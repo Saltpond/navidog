@@ -30,6 +30,12 @@ pub struct ColumnDraft {
     pub type_suffix: Option<String>,
     #[serde(default)]
     pub identity_kind: Option<String>,
+    #[serde(default)]
+    pub character_set: Option<String>,
+    #[serde(default)]
+    pub collation: Option<String>,
+    #[serde(default)]
+    pub extra: Option<String>,
     pub nullable: bool,
     pub primary_key: bool,
     pub auto_increment: bool,
@@ -49,6 +55,9 @@ impl From<&ColumnInfo> for ColumnDraft {
             type_scale: c.type_scale,
             type_suffix: c.type_suffix.clone(),
             identity_kind: c.identity_kind.clone(),
+            character_set: c.character_set.clone(),
+            collation: c.collation.clone(),
+            extra: c.extra.clone(),
             nullable: c.nullable,
             primary_key: c.primary_key,
             auto_increment: c.auto_increment,
@@ -330,6 +339,34 @@ fn pg_set_generated_clause(kind: &str) -> Option<&'static str> {
 fn format_column_def(dialect: Dialect, col: &ColumnDraft, inline_pk: bool) -> String {
     let mut parts = vec![quote_ident(dialect, &col.name), format_type_ref(dialect, col)];
 
+    if matches!(dialect, Dialect::MySql | Dialect::MariaDb) {
+        if let Some(cs) = col
+            .character_set
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(format!("CHARACTER SET {cs}"));
+        }
+        if let Some(coll) = col
+            .collation
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(format!("COLLATE {coll}"));
+        }
+    } else if dialect == Dialect::Postgres {
+        if let Some(coll) = col
+            .collation
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        {
+            parts.push(format!("COLLATE {}", quote_ident(dialect, coll)));
+        }
+    }
+
     if dialect == Dialect::Postgres {
         if let Some(kind) = effective_draft_pg_identity(col) {
             if let Some(clause) = pg_identity_clause(kind) {
@@ -349,10 +386,6 @@ fn format_column_def(dialect: Dialect, col: &ColumnDraft, inline_pk: bool) -> St
         parts.push("NOT NULL".to_owned());
     }
 
-    if col.auto_increment && matches!(dialect, Dialect::MySql | Dialect::MariaDb) {
-        parts.push("AUTO_INCREMENT".to_owned());
-    }
-
     if let Some(def) = col
         .default_value
         .as_deref()
@@ -362,6 +395,25 @@ fn format_column_def(dialect: Dialect, col: &ColumnDraft, inline_pk: bool) -> St
         // PostgreSQL forbids combining GENERATED ... AS IDENTITY with DEFAULT.
         if !(dialect == Dialect::Postgres && effective_draft_pg_identity(col).is_some()) {
             parts.push(format!("DEFAULT {def}"));
+        }
+    }
+
+    if matches!(dialect, Dialect::MySql | Dialect::MariaDb) {
+        let extra_raw = col.extra.as_deref().map(str::trim).unwrap_or("");
+        let has_ai_in_extra = extra_raw.to_ascii_lowercase().contains("auto_increment");
+        if col.auto_increment && !has_ai_in_extra {
+            parts.push("AUTO_INCREMENT".to_owned());
+        }
+        if !extra_raw.is_empty() {
+            // Strip MySQL 8 `DEFAULT_GENERATED` metadata marker which is not valid DDL syntax.
+            let cleaned = extra_raw
+                .split_whitespace()
+                .filter(|tok| !tok.eq_ignore_ascii_case("DEFAULT_GENERATED"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !cleaned.is_empty() {
+                parts.push(cleaned);
+            }
         }
     }
 
@@ -973,6 +1025,9 @@ fn diff_mysql(old: &TableMetadata, after: &TableDraft) -> Result<SchemaDiffPlan>
                     let renamed = orig != &col.name;
                     let changed = renamed
                         || info_type_key(old_col) != draft_type_key(col)
+                        || old_col.character_set != col.character_set
+                        || old_col.collation != col.collation
+                        || old_col.extra != col.extra
                         || old_col.nullable != col.nullable
                         || old_col.auto_increment != col.auto_increment
                         || old_col.default_value != col.default_value
@@ -1587,6 +1642,9 @@ mod tests {
             type_scale: None,
             type_suffix: None,
             identity_kind: None,
+            character_set: None,
+            collation: None,
+            extra: None,
             nullable: true,
             primary_key: false,
             auto_increment: false,
@@ -1607,6 +1665,9 @@ mod tests {
             type_scale: None,
             type_suffix: None,
             identity_kind: None,
+            character_set: None,
+            collation: None,
+            extra: None,
             nullable: true,
             primary_key: false,
             auto_increment: false,
@@ -1751,6 +1812,9 @@ mod tests {
                 type_scale: None,
                 type_suffix: None,
                 identity_kind: None,
+                character_set: None,
+                collation: None,
+                extra: None,
                 nullable,
                 primary_key: pk,
                 auto_increment: false,
@@ -2182,6 +2246,7 @@ mod tests {
                 timing: String::new(),
                 event: String::new(),
                 body: "CREATE TRIGGER trg_old AFTER INSERT ON public.orders FOR EACH ROW EXECUTE FUNCTION fn_old()".into(),
+                created: None,
             }],
         };
 
@@ -2191,6 +2256,7 @@ mod tests {
             timing: "AFTER".into(),
             event: "UPDATE".into(),
             body: "EXECUTE FUNCTION fn_new()".into(),
+            created: None,
         }];
         // Incomplete FK (empty ref_columns) must not emit invalid SQL.
         after.foreign_keys.push(ForeignKeyInfo {

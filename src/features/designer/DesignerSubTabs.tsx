@@ -101,6 +101,7 @@ export function DesignerSubTabs(props: DesignerSubTabsProps) {
             props.dialect === "postgres"
               ? "EXECUTE FUNCTION trigger_fn()"
               : "BEGIN\n  -- trigger body\nEND",
+          created: null,
         },
       ],
     });

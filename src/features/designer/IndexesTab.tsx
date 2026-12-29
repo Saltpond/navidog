@@ -1,7 +1,10 @@
-import { effect, signal, Text, View } from "nsh";
+import { effect, keymap, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Badge, Checkbox, Select, TextInput } from "../../components";
 import type { Dialect, IndexInfo, TableDraft } from "../../lib/native";
+import { setDetailsContext } from "../../stores/detailsContext";
+import { activeTabId, isWorkspaceTabVisible } from "../../stores/workspace";
+import { diffIndexFields } from "./columnTypes";
 import {
   clampSelection,
   ColumnPickerInput,
@@ -22,8 +25,12 @@ const PG_INDEX_METHODS = [
 ];
 
 export interface IndexesTabProps {
+  tabId?: string;
+  readOnly?: boolean;
   dialect: Dialect;
   draft: TableDraft;
+  /** Persisted baseline draft used to highlight modified/new indexes. */
+  baseline?: TableDraft | null;
   /** Incremented by parent when an index is appended externally (e.g. bottom bar `+ Index`). */
   focusLastNonce?: number;
   onPatchDraft: (patch: Partial<TableDraft>) => void;
@@ -48,6 +55,56 @@ export function IndexesTab(props: IndexesTabProps) {
     const idx = clampedIdx();
     return idx >= 0 ? (props.draft.indexes[idx] ?? null) : null;
   };
+
+  const findOriginalIndex = (ix: IndexInfo, idxPos: number): IndexInfo | null => {
+    const base = props.baseline?.indexes;
+    if (!base) return null;
+    const byName = base.find((b) => b.name === ix.name);
+    if (byName) return byName;
+    return base[idxPos] ?? null;
+  };
+
+  effect(() => {
+    if (props.tabId && (activeTabId() !== props.tabId || !isWorkspaceTabVisible(props.tabId))) {
+      return;
+    }
+    return keymap.bind(
+      {
+        up: () => {
+          if (props.draft.indexes.length <= 0) return;
+          selectedIdx.set(Math.max(0, clampedIdx() - 1));
+        },
+        down: () => {
+          if (props.draft.indexes.length <= 0) return;
+          selectedIdx.set(Math.min(props.draft.indexes.length - 1, clampedIdx() + 1));
+        },
+      },
+      { when: "notEditing", repeat: true },
+    );
+  });
+
+  effect(() => {
+    const ix = selected();
+    const idx = clampedIdx();
+    if (!ix || idx < 0 || !props.tabId) return;
+    setDetailsContext({
+      kind: "index-item",
+      tabId: props.tabId,
+      tableName: props.draft.name,
+      dialect: props.dialect,
+      indexPos: idx,
+      index: ix,
+      originalIndex: findOriginalIndex(ix, idx),
+      columnNames: columnNames(),
+      readOnly: Boolean(props.readOnly),
+      onPatch: (patch) => {
+        const next = props.draft.indexes.map((item, i) =>
+          i === idx ? { ...item, ...patch } : item,
+        );
+        props.onPatchDraft({ indexes: next });
+      },
+    });
+  });
 
   const addIndex = () => {
     const nextIdx = props.draft.indexes.length;
@@ -105,10 +162,17 @@ export function IndexesTab(props: IndexesTabProps) {
         <Each of={props.draft.indexes} key={(_, i) => String(i)}>
           {(idxItem, i) => {
             const isSelected = () => clampedIdx() === i();
+            const diff = () => diffIndexFields(idxItem(), findOriginalIndex(idxItem(), i()));
+            const rowCls = () =>
+              diff().isNew
+                ? `flex-row items-center gap-1.5 border-b border-hairline/70 px-3 py-1 transition-colors duration-120 ${
+                    isSelected() ? "bg-inserted/90" : "bg-inserted/70 hover:bg-inserted/85"
+                  }`
+                : designerRowClass(isSelected());
             return (
               <View
                 onPress={() => selectedIdx.set(i())}
-                class={designerRowClass(isSelected())}
+                class={rowCls()}
               >
                 <Text
                   class={designerRowNumClass(isSelected())}
@@ -139,7 +203,7 @@ export function IndexesTab(props: IndexesTabProps) {
                     accessibilityLabel={t("designer.idx_name")}
                     monospace
                     size="xs"
-                    class="min-w-36 flex-1"
+                    class={`min-w-36 flex-1 ${diff().name ? "border-warning/60 bg-dirty/80" : ""}`}
                   />
                   <ColumnPickerInput
                     values={idxItem().columns}
@@ -151,11 +215,11 @@ export function IndexesTab(props: IndexesTabProps) {
                     }}
                     placeholder="col1, col2"
                     accessibilityLabel={t("designer.idx_columns")}
-                    class="min-w-40 flex-1"
+                    class={`min-w-40 flex-1 ${diff().columns ? "rounded-[7px] bg-dirty/80" : ""}`}
                   />
                 </If>
 
-                <View class="w-14 items-center">
+                <View class={`w-14 items-center rounded py-0.5 ${diff().unique ? "bg-dirty/80" : ""}`}>
                   <Checkbox
                     checked={idxItem().unique}
                     disabled={idxItem().primary}
@@ -178,7 +242,7 @@ export function IndexesTab(props: IndexesTabProps) {
                     }}
                     accessibilityLabel={t("designer.idx_method")}
                     size="xs"
-                    class="w-28"
+                    class={`w-28 ${diff().method ? "rounded-(--radius) bg-dirty/80" : ""}`}
                   />
                 </If>
                 <If when={props.dialect !== "postgres"}>
@@ -194,7 +258,7 @@ export function IndexesTab(props: IndexesTabProps) {
                     accessibilityLabel={t("designer.idx_method")}
                     monospace
                     size="xs"
-                    class="w-28"
+                    class={`w-28 ${diff().method ? "border-warning/60 bg-dirty/80" : ""}`}
                   />
                 </If>
               </View>

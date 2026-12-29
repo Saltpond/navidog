@@ -2148,6 +2148,17 @@ impl NavidogDataset {
         Ok(guard.stats())
     }
 
+    /// Reverts the most recent staged mutation (edit, insert, delete, paste), returning `DatasetStats`.
+    pub fn undo_change(dataset_id: u64) -> Result<DatasetStats, String> {
+        let ds = get_dataset(dataset_id)
+            .ok_or_else(|| format!("dataset {dataset_id} not found"))?;
+        let mut guard = ds
+            .write()
+            .map_err(|_| "dataset lock poisoned".to_owned())?;
+        guard.undo_change();
+        Ok(guard.stats())
+    }
+
     /// Applies a TSV clipboard matrix directly into the dataset in Rust and returns `DatasetStats`.
     pub fn paste_tsv(
         dataset_id: u64,

@@ -2,6 +2,7 @@ import { effect, keymap } from "nsh";
 import { isAvailable as desktopAvailable, Menu } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { runUpdateCheck } from "../stores/updater";
+import { getObjectDetailsStagedChanges, getTabStagedChanges } from "../stores/activeChanges";
 import {
   activeTabId,
   requestCloseWorkspaceTab,
@@ -45,6 +46,7 @@ export const SHORTCUTS = {
   runQueryAlt: "mod+enter",
   runAll: "mod+shift+r",
   saveOrApply: "mod+s",
+  undo: "mod+z",
   find: "mod+f",
 } as const;
 
@@ -61,6 +63,7 @@ export interface GlobalActionHandlers {
   onRunQuery?: () => void;
   onRunAll?: () => void;
   onSaveOrApply?: () => void;
+  onUndo?: () => void;
   onRefresh?: () => void;
   onApplyFilters?: () => void;
 }
@@ -72,6 +75,10 @@ export function registerGlobalActionHandlers(handlers: GlobalActionHandlers): vo
 }
 
 /** Command+R: refresh the active table browser, otherwise run the active query. */
+export function triggerActiveRefresh(): void {
+  activeHandlers.onRefresh?.();
+}
+
 function triggerPrimaryAction(): void {
   const id = activeTabId();
   const tab = id ? tabsById()[id] : undefined;
@@ -108,9 +115,40 @@ export function triggerNewQuery(): void {
   });
 }
 
+function triggerSaveOrApply(): void {
+  const objStaged = getObjectDetailsStagedChanges();
+  if (objStaged && objStaged.count > 0) {
+    void objStaged.commit();
+    return;
+  }
+  if (activeHandlers.onSaveOrApply) {
+    activeHandlers.onSaveOrApply();
+    return;
+  }
+  const staged = getTabStagedChanges(activeTabId());
+  if (staged && staged.count > 0) {
+    void staged.commit();
+  }
+}
+
+function triggerUndo(): void {
+  const objStaged = getObjectDetailsStagedChanges();
+  if (objStaged && objStaged.count > 0) {
+    if (objStaged.undo) objStaged.undo();
+    else objStaged.discard();
+    return;
+  }
+  const staged = getTabStagedChanges(activeTabId());
+  if (staged?.undo && staged.count > 0) {
+    staged.undo();
+    return;
+  }
+  activeHandlers.onUndo?.();
+}
+
 /** Binds global window shortcuts and returns a cleanup callback. */
 export function bindGlobalShortcuts(): () => void {
-  return keymap.bind(
+  const unbindMain = keymap.bind(
     {
       [SHORTCUTS.commandPalette]: () => commandPaletteOpen.update((v) => !v),
       [SHORTCUTS.quickOpen]: () => quickOpenOpen.update((v) => !v),
@@ -132,10 +170,23 @@ export function bindGlobalShortcuts(): () => void {
       [SHORTCUTS.runQuery]: () => triggerPrimaryAction(),
       [SHORTCUTS.runQueryAlt]: () => triggerSecondaryRunOrApply(),
       [SHORTCUTS.runAll]: () => activeHandlers.onRunAll?.(),
-      [SHORTCUTS.saveOrApply]: () => activeHandlers.onSaveOrApply?.(),
     },
     { when: "always" },
   );
+  // Cmd+S works even while an inline grid input or details field has keyboard focus.
+  const unbindSave = keymap.bind(SHORTCUTS.saveOrApply, () => triggerSaveOrApply(), {
+    when: "always",
+    overFocused: true,
+  });
+  // Cmd+Z reverts staged Data/Structure changes when not actively typing inside a text input.
+  const unbindUndo = keymap.bind(SHORTCUTS.undo, () => triggerUndo(), {
+    when: "notEditing",
+  });
+  return () => {
+    unbindMain();
+    unbindSave();
+    unbindUndo();
+  };
 }
 
 /** Keeps the native desktop menu bar synchronized with active translations. */

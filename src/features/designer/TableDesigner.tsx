@@ -42,6 +42,12 @@ export type DesignerSection =
 export interface EmbeddedDesignerHandle {
   addColumn: () => void;
   addIndex: () => void;
+  undo: () => void;
+  apply: () => Promise<void>;
+  getDraft: () => TableDraft;
+  getMetadata: () => TableMetadata | null;
+  hasChanges: () => boolean;
+  setTriggers: (triggers: TableDraft["triggers"]) => void;
 }
 
 /**
@@ -58,7 +64,15 @@ export interface TableDesignerProps {
   onRegisterHandle?: (handle: EmbeddedDesignerHandle | null) => void;
   /** Called after schema changes are applied successfully. */
   onStructureSaved?: () => void;
+  /** Notifies parent when the live draft/metadata/dirty state changes (for bottom-bar popovers). */
+  onStateChange?: (state: {
+    draft: TableDraft;
+    metadata: TableMetadata | null;
+    hasChanges: boolean;
+  }) => void;
 }
+
+const MAX_DRAFT_UNDO_STEPS = 80;
 
 export function TableDesigner(props: TableDesignerProps) {
   const conn = () => connections().find((c) => c.id === props.tab.connectionId);
@@ -68,6 +82,7 @@ export function TableDesigner(props: TableDesignerProps) {
   const draft = signal<TableDraft>(
     createEmptyDraft(dialect(), props.tab.database ?? conn()?.database, props.tab.schema),
   );
+  const undoStack: TableDraft[] = [];
   const activeSection = signal<DesignerSection>("columns");
   const currentSection = (): DesignerSection => props.section ?? activeSection();
   const searchText = signal("");
@@ -77,6 +92,30 @@ export function TableDesigner(props: TableDesignerProps) {
   const saving = signal(false);
   const errorMsg = signal<string | null>(null);
   const successMsg = signal<string | null>(null);
+
+  const baselineDraft = (): TableDraft | null => {
+    const meta = beforeMeta();
+    return meta ? metadataToDraft(meta) : null;
+  };
+
+  const mutateDraft = (updater: (prev: TableDraft) => TableDraft) => {
+    const prev = draft();
+    const next = updater(prev);
+    if (next === prev) return;
+    if (undoStack.length >= MAX_DRAFT_UNDO_STEPS) {
+      undoStack.shift();
+    }
+    undoStack.push(prev);
+    draft.set(next);
+  };
+
+  const undoDraft = () => {
+    const prev = undoStack.pop();
+    if (!prev) return;
+    draft.set(prev);
+    errorMsg.set(null);
+    successMsg.set(null);
+  };
 
   const loadExisting = async (name: string) => {
     const c = conn();
@@ -91,6 +130,7 @@ export function TableDesigner(props: TableDesignerProps) {
         props.tab.schema ?? null,
       );
       beforeMeta.set(meta);
+      undoStack.length = 0;
       draft.set(metadataToDraft(meta));
     } catch (err) {
       errorMsg.set(err instanceof Error ? err.message : String(err));
@@ -135,6 +175,14 @@ export function TableDesigner(props: TableDesignerProps) {
   });
 
   effect(() => {
+    props.onStateChange?.({
+      draft: draft(),
+      metadata: beforeMeta(),
+      hasChanges: hasChanges(),
+    });
+  });
+
+  effect(() => {
     const plan = diffPlan();
     const c = conn();
     if (!c) return;
@@ -146,6 +194,7 @@ export function TableDesigner(props: TableDesignerProps) {
       applying: saving(),
       getPreviewSql: () => diffPlan().statements,
       discard: discardChanges,
+      undo: undoDraft,
       commit: () => applyDraft(),
     });
   });
@@ -209,6 +258,7 @@ export function TableDesigner(props: TableDesignerProps) {
   const discardChanges = () => {
     const meta = beforeMeta();
     if (!meta) return;
+    undoStack.length = 0;
     draft.set(metadataToDraft(meta));
     errorMsg.set(null);
     successMsg.set(null);
@@ -218,11 +268,12 @@ export function TableDesigner(props: TableDesignerProps) {
     if (activeTabId() !== props.tab.id) return;
     registerGlobalActionHandlers({
       onSaveOrApply: () => void applyDraft(),
+      onUndo: () => undoDraft(),
     });
   });
 
   const updateColumn = (idx: number, patch: Partial<ColumnDraft>) => {
-    draft.update((d) => {
+    mutateDraft((d) => {
       const col = d.columns[idx];
       if (!col) return d;
       const columns = d.columns.map((c, i) => (i === idx ? { ...c, ...patch } : c));
@@ -250,7 +301,7 @@ export function TableDesigner(props: TableDesignerProps) {
   };
 
   const addColumn = (insertAfterIdx?: number) => {
-    draft.update((d) => {
+    mutateDraft((d) => {
       let n = d.columns.length + 1;
       let colName = `col_${n}`;
       while (d.columns.some((c) => c.name === colName)) {
@@ -264,6 +315,9 @@ export function TableDesigner(props: TableDesignerProps) {
         typeScale: null,
         typeSuffix: null,
         identityKind: null,
+        characterSet: null,
+        collation: null,
+        extra: null,
         nullable: true,
         primaryKey: false,
         autoIncrement: false,
@@ -285,7 +339,7 @@ export function TableDesigner(props: TableDesignerProps) {
   };
 
   const moveColumn = (idx: number, delta: -1 | 1) => {
-    draft.update((d) => {
+    mutateDraft((d) => {
       const target = idx + delta;
       if (target < 0 || target >= d.columns.length) return d;
       const next = [...d.columns];
@@ -296,7 +350,7 @@ export function TableDesigner(props: TableDesignerProps) {
   };
 
   const removeColumn = (idx: number) => {
-    draft.update((d) => {
+    mutateDraft((d) => {
       const col = d.columns[idx];
       if (!col || d.columns.length <= 1) return d;
       const columns = d.columns.filter((_, i) => i !== idx);
@@ -307,7 +361,7 @@ export function TableDesigner(props: TableDesignerProps) {
   };
 
   const setColumnUnique = (columnName: string, unique: boolean) => {
-    draft.update((d) => {
+    mutateDraft((d) => {
       const at = d.indexes.findIndex(
         (ix) =>
           ix.unique && !ix.primary && ix.columns.length === 1 && ix.columns[0] === columnName,
@@ -344,7 +398,7 @@ export function TableDesigner(props: TableDesignerProps) {
 
   const addIndex = () => {
     searchText.set("");
-    draft.update((d) => {
+    mutateDraft((d) => {
       const firstCol = d.columns.find((col) => col.name.trim())?.name ?? "id";
       const nextIdx = d.indexes.length + 1;
       return {
@@ -374,25 +428,25 @@ export function TableDesigner(props: TableDesignerProps) {
       focusLastColumnNonce.update((v) => v + 1);
     },
     addIndex,
+    undo: undoDraft,
+    apply: applyDraft,
+    getDraft: () => draft(),
+    getMetadata: () => beforeMeta(),
+    hasChanges,
+    setTriggers: (triggers) => mutateDraft((d) => ({ ...d, triggers })),
   });
 
   const primaryKeyColumns = () => draft().columns.filter((c) => c.primaryKey).map((c) => c.name);
+  const tableNameDirty = () => {
+    const meta = beforeMeta();
+    return Boolean(meta && meta.name !== draft().name);
+  };
 
   const filteredDraftForView = (): TableDraft => {
     const d = draft();
     const q = searchText().trim().toLowerCase();
     if (!props.embedded || !q) return d;
     const sec = currentSection();
-    if (sec === "columns") {
-      return {
-        ...d,
-        columns: d.columns.filter(
-          (c) =>
-            c.name.toLowerCase().includes(q) ||
-            c.dataType.toLowerCase().includes(q),
-        ),
-      };
-    }
     if (sec === "indexes") {
       return {
         ...d,
@@ -414,11 +468,11 @@ export function TableDesigner(props: TableDesignerProps) {
             <Text class="text-xs text-muted-foreground">{t("designer.table_name_short")}</Text>
             <TextInput
               value={draft().name}
-              onChange={(v) => draft.update((d) => ({ ...d, name: v }))}
+              onChange={(v) => mutateDraft((d) => ({ ...d, name: v }))}
               accessibilityLabel={t("designer.table_name_label")}
               monospace
               size="xs"
-              class="w-56"
+              class={`w-56 ${tableNameDirty() ? "border-warning/60 bg-dirty/80" : ""}`}
             />
             <If when={currentSection() === "columns" && primaryKeyColumns().length > 0}>
               <Text class="ml-1 text-xs text-muted-foreground">{t("designer.primary_short")}</Text>
@@ -452,11 +506,11 @@ export function TableDesigner(props: TableDesignerProps) {
           </Text>
           <TextInput
             value={draft().name}
-            onChange={(v) => draft.update((d) => ({ ...d, name: v }))}
+            onChange={(v) => mutateDraft((d) => ({ ...d, name: v }))}
             accessibilityLabel={t("designer.table_name_label")}
             monospace
             size="xs"
-            class="w-48"
+            class={`w-48 ${tableNameDirty() ? "border-warning/60 bg-dirty/80" : ""}`}
           />
           <Badge label={dialect().toUpperCase()} tone="neutral" />
           <If when={diffPlan().requiresRebuild}>
@@ -550,8 +604,12 @@ export function TableDesigner(props: TableDesignerProps) {
 
       <If when={currentSection() === "columns"}>
         <ColumnsGrid
+          tabId={props.tab.id}
+          readOnly={Boolean(conn()?.readOnly)}
           dialect={dialect()}
-          draft={filteredDraftForView()}
+          draft={draft()}
+          baseline={baselineDraft()}
+          searchText={props.embedded ? searchText() : ""}
           focusLastNonce={focusLastColumnNonce()}
           onUpdateColumn={updateColumn}
           onAddColumn={addColumn}
@@ -563,10 +621,13 @@ export function TableDesigner(props: TableDesignerProps) {
 
       <If when={currentSection() === "indexes"}>
         <IndexesTab
+          tabId={props.tab.id}
+          readOnly={Boolean(conn()?.readOnly)}
           dialect={dialect()}
           draft={filteredDraftForView()}
+          baseline={baselineDraft()}
           focusLastNonce={focusLastIndexNonce()}
-          onPatchDraft={(patch) => draft.update((d) => ({ ...d, ...patch }))}
+          onPatchDraft={(patch) => mutateDraft((d) => ({ ...d, ...patch }))}
         />
       </If>
 
@@ -576,7 +637,7 @@ export function TableDesigner(props: TableDesignerProps) {
           database={props.tab.database ?? conn()?.database ?? null}
           dialect={dialect()}
           draft={draft()}
-          onPatchDraft={(patch) => draft.update((d) => ({ ...d, ...patch }))}
+          onPatchDraft={(patch) => mutateDraft((d) => ({ ...d, ...patch }))}
         />
       </If>
 
@@ -586,7 +647,7 @@ export function TableDesigner(props: TableDesignerProps) {
         draft={draft()}
         diffPlan={diffPlan()}
         hasChanges={hasChanges()}
-        onPatchDraft={(patch) => draft.update((d) => ({ ...d, ...patch }))}
+        onPatchDraft={(patch) => mutateDraft((d) => ({ ...d, ...patch }))}
       />
     </View>
   );

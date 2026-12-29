@@ -1,4 +1,12 @@
-import type { ColumnDraft, Dialect, TableDraft, TableMetadata } from "../../lib/native";
+import type {
+  CheckConstraintInfo,
+  ColumnDraft,
+  Dialect,
+  ForeignKeyInfo,
+  IndexInfo,
+  TableDraft,
+  TableMetadata,
+} from "../../lib/native";
 
 export type TypeFamily = "string" | "numeric" | "temporal" | "bit" | "other";
 
@@ -42,13 +50,14 @@ const PG_PRESETS: TypePreset[] = [
 ];
 
 const MYSQL_PRESETS: TypePreset[] = [
-  { base: "tinyint", family: "numeric", length: true, defaultLength: 1, unsigned: true },
-  { base: "smallint", family: "numeric", unsigned: true },
-  { base: "mediumint", family: "numeric", unsigned: true },
-  { base: "int", family: "numeric", unsigned: true },
   { base: "bigint", family: "numeric", unsigned: true },
-  { base: "float", family: "numeric", unsigned: true },
-  { base: "double", family: "numeric", unsigned: true },
+  { base: "binary", family: "other", length: true, defaultLength: 16 },
+  { base: "bit", family: "bit", length: true, defaultLength: 1 },
+  { base: "blob", family: "other" },
+  { base: "boolean", family: "other" },
+  { base: "char", family: "string", length: true, defaultLength: 1 },
+  { base: "date", family: "temporal" },
+  { base: "datetime", family: "temporal", length: true, defaultLength: 0 },
   {
     base: "decimal",
     family: "numeric",
@@ -58,18 +67,34 @@ const MYSQL_PRESETS: TypePreset[] = [
     defaultScale: 2,
     unsigned: true,
   },
-  { base: "varchar", family: "string", length: true, defaultLength: 255 },
-  { base: "char", family: "string", length: true, defaultLength: 1 },
-  { base: "text", family: "string" },
-  { base: "mediumtext", family: "string" },
-  { base: "longtext", family: "string" },
-  { base: "blob", family: "other" },
-  { base: "date", family: "temporal" },
-  { base: "datetime", family: "temporal", length: true, defaultLength: 0 },
-  { base: "timestamp", family: "temporal", length: true, defaultLength: 0 },
-  { base: "time", family: "temporal", length: true, defaultLength: 0 },
-  { base: "year", family: "temporal" },
+  { base: "double", family: "numeric", unsigned: true },
+  { base: "enum", family: "string" },
+  { base: "float", family: "numeric", unsigned: true },
+  { base: "geometry", family: "other" },
+  { base: "geometrycollection", family: "other" },
+  { base: "int", family: "numeric", unsigned: true },
   { base: "json", family: "other" },
+  { base: "linestring", family: "other" },
+  { base: "longblob", family: "other" },
+  { base: "longtext", family: "string" },
+  { base: "mediumblob", family: "other" },
+  { base: "mediumint", family: "numeric", unsigned: true },
+  { base: "mediumtext", family: "string" },
+  { base: "multilinestring", family: "other" },
+  { base: "multipoint", family: "other" },
+  { base: "multipolygon", family: "other" },
+  { base: "point", family: "other" },
+  { base: "polygon", family: "other" },
+  { base: "smallint", family: "numeric", unsigned: true },
+  { base: "text", family: "string" },
+  { base: "time", family: "temporal", length: true, defaultLength: 0 },
+  { base: "timestamp", family: "temporal", length: true, defaultLength: 0 },
+  { base: "tinyblob", family: "other" },
+  { base: "tinyint", family: "numeric", length: true, defaultLength: 1, unsigned: true },
+  { base: "tinytext", family: "string" },
+  { base: "varbinary", family: "other", length: true, defaultLength: 255 },
+  { base: "varchar", family: "string", length: true, defaultLength: 255 },
+  { base: "year", family: "temporal" },
 ];
 
 const SQLITE_PRESETS: TypePreset[] = [
@@ -165,6 +190,9 @@ export function createEmptyDraft(
         typeScale: null,
         typeSuffix: null,
         identityKind: dialect === "postgres" ? "by default" : null,
+        characterSet: null,
+        collation: null,
+        extra: dialect === "sqlite" ? "AUTOINCREMENT" : "auto_increment",
         nullable: false,
         primaryKey: true,
         autoIncrement: true,
@@ -201,6 +229,9 @@ export function metadataToDraft(meta: TableMetadata): TableDraft {
       typeScale: c.typeScale ?? null,
       typeSuffix: c.typeSuffix ?? null,
       identityKind: c.identityKind ?? null,
+      characterSet: c.characterSet ?? null,
+      collation: c.collation ?? null,
+      extra: c.extra ?? (c.autoIncrement ? "auto_increment" : null),
       nullable: c.nullable,
       primaryKey: c.primaryKey,
       autoIncrement: c.autoIncrement,
@@ -218,7 +249,182 @@ export function metadataToDraft(meta: TableMetadata): TableDraft {
       refColumns: [...fk.refColumns],
     })),
     checks: meta.checks.map((c) => ({ ...c })),
-    triggers: meta.triggers.map((tr) => ({ ...tr })),
+    triggers: meta.triggers.map((tr) => ({ ...tr, created: tr.created ?? null })),
+  };
+}
+
+export const MYSQL_CHARSET_OPTIONS = [
+  "utf8mb4",
+  "utf8mb3",
+  "latin1",
+  "ascii",
+  "binary",
+  "gbk",
+  "gb18030",
+];
+
+export const MYSQL_COLLATION_OPTIONS: Record<string, string[]> = {
+  utf8mb4: [
+    "utf8mb4_0900_ai_ci",
+    "utf8mb4_general_ci",
+    "utf8mb4_unicode_ci",
+    "utf8mb4_bin",
+    "utf8mb4_0900_as_cs",
+  ],
+  utf8mb3: ["utf8mb3_general_ci", "utf8mb3_unicode_ci", "utf8mb3_bin"],
+  latin1: ["latin1_swedish_ci", "latin1_general_ci", "latin1_bin"],
+  ascii: ["ascii_general_ci", "ascii_bin"],
+  binary: ["binary"],
+  gbk: ["gbk_chinese_ci", "gbk_bin"],
+  gb18030: ["gb18030_chinese_ci", "gb18030_bin"],
+};
+
+export function collationsForCharset(charset: string | null | undefined): string[] {
+  const key = (charset ?? "").trim().toLowerCase();
+  if (key && MYSQL_COLLATION_OPTIONS[key]) {
+    return MYSQL_COLLATION_OPTIONS[key];
+  }
+  return [
+    "utf8mb4_0900_ai_ci",
+    "utf8mb4_general_ci",
+    "utf8mb4_unicode_ci",
+    "utf8mb4_bin",
+    "latin1_swedish_ci",
+    "binary",
+  ];
+}
+
+/** Formats the effective display value for a column's `extra` attribute. */
+export function displayColumnExtra(col: ColumnDraft): string {
+  const raw = (col.extra ?? "").trim();
+  if (raw) return raw;
+  if (col.autoIncrement) return "auto_increment";
+  return "";
+}
+
+/** Formats the foreign-key summary targeting a specific column (if any). */
+export function columnForeignKeyLabel(
+  columnName: string,
+  foreignKeys: ForeignKeyInfo[],
+): string {
+  for (const fk of foreignKeys) {
+    const pos = fk.columns.indexOf(columnName);
+    if (pos >= 0 && fk.refTable) {
+      const refCol = fk.refColumns[pos] ?? fk.refColumns[0] ?? "";
+      return refCol ? `${fk.refTable}(${refCol})` : fk.refTable;
+    }
+  }
+  return "";
+}
+
+/** Finds the first CHECK expression referencing a column name. */
+export function columnCheckLabel(
+  columnName: string,
+  checks: CheckConstraintInfo[],
+): string {
+  if (!columnName.trim()) return "";
+  const escaped = columnName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`(?:^|[^a-zA-Z0-9_])${escaped}(?:$|[^a-zA-Z0-9_])`, "i");
+  for (const chk of checks) {
+    if (pattern.test(chk.expression)) return chk.expression;
+  }
+  return "";
+}
+
+export interface ColumnFieldDiff {
+  isNew: boolean;
+  name: boolean;
+  dataType: boolean;
+  characterSet: boolean;
+  collation: boolean;
+  nullable: boolean;
+  check: boolean;
+  defaultValue: boolean;
+  extra: boolean;
+  foreignKey: boolean;
+  comment: boolean;
+  primaryKey: boolean;
+  isUnique: boolean;
+}
+
+function normStr(val: string | null | undefined): string {
+  return (val ?? "").trim();
+}
+
+/** Computes per-field dirty flags comparing a draft column against its persisted baseline. */
+export function diffColumnFields(
+  col: ColumnDraft,
+  orig: ColumnDraft | null | undefined,
+  opts?: {
+    isUnique?: boolean;
+    origIsUnique?: boolean;
+    fkLabel?: string;
+    origFkLabel?: string;
+    checkLabel?: string;
+    origCheckLabel?: string;
+  },
+): ColumnFieldDiff {
+  if (!orig || col.originalName === null) {
+    return {
+      isNew: true,
+      name: false,
+      dataType: false,
+      characterSet: false,
+      collation: false,
+      nullable: false,
+      check: false,
+      defaultValue: false,
+      extra: false,
+      foreignKey: false,
+      comment: false,
+      primaryKey: false,
+      isUnique: false,
+    };
+  }
+  return {
+    isNew: false,
+    name: col.name !== orig.name,
+    dataType: normStr(renderTypeText(col)) !== normStr(renderTypeText(orig)),
+    characterSet: normStr(col.characterSet) !== normStr(orig.characterSet),
+    collation: normStr(col.collation) !== normStr(orig.collation),
+    nullable: col.nullable !== orig.nullable,
+    check: normStr(opts?.checkLabel) !== normStr(opts?.origCheckLabel),
+    defaultValue: (col.defaultValue ?? null) !== (orig.defaultValue ?? null),
+    extra:
+      col.autoIncrement !== orig.autoIncrement ||
+      normStr(displayColumnExtra(col)).toLowerCase() !==
+        normStr(displayColumnExtra(orig)).toLowerCase(),
+    foreignKey: normStr(opts?.fkLabel) !== normStr(opts?.origFkLabel),
+    comment: normStr(col.comment) !== normStr(orig.comment),
+    primaryKey: col.primaryKey !== orig.primaryKey,
+    isUnique:
+      opts?.isUnique !== undefined &&
+      opts?.origIsUnique !== undefined &&
+      opts.isUnique !== opts.origIsUnique,
+  };
+}
+
+export interface IndexFieldDiff {
+  isNew: boolean;
+  name: boolean;
+  columns: boolean;
+  unique: boolean;
+  method: boolean;
+}
+
+export function diffIndexFields(
+  ix: IndexInfo,
+  orig: IndexInfo | null | undefined,
+): IndexFieldDiff {
+  if (!orig) {
+    return { isNew: true, name: false, columns: false, unique: false, method: false };
+  }
+  return {
+    isNew: false,
+    name: ix.name !== orig.name,
+    columns: ix.columns.join(",") !== orig.columns.join(","),
+    unique: ix.unique !== orig.unique,
+    method: normStr(ix.method).toLowerCase() !== normStr(orig.method).toLowerCase(),
   };
 }
 

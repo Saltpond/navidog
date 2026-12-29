@@ -377,6 +377,9 @@ export const nativeApi = {
   discardDatasetChanges(datasetId: number): DatasetStats {
     return NavidogDataset.discardChanges(datasetId);
   },
+  undoDatasetChange(datasetId: number): DatasetStats {
+    return NavidogDataset.undoChange(datasetId);
+  },
   pasteDatasetTsv(
     datasetId: number,
     text: string,

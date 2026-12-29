@@ -17,7 +17,7 @@ export const DESIGNER_HEADER_CELL = "text-[11px] font-medium text-muted-foregrou
 
 export function designerRowClass(selected: boolean): string {
   return `flex-row items-center gap-1.5 border-b border-hairline/70 px-3 py-1 transition-colors duration-120 ${
-    selected ? "bg-primary/10" : "hover:bg-accent/40"
+    selected ? "bg-primary/14" : "hover:bg-accent/40"
   }`;
 }
 

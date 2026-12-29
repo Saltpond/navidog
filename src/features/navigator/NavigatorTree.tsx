@@ -14,12 +14,13 @@ import {
   LoadingIndicator,
   ModalDialog,
   NavTree,
-  RefreshButton,
+  Popover,
   SearchInput,
   Spinner,
 } from "../../components";
 import { showContextMenu } from "../../lib/contextMenu";
 import { createDebouncedSearch } from "../../lib/debounce";
+import { setDetailsContext } from "../../stores/detailsContext";
 import {
   connectedStatus,
   connections,
@@ -96,6 +97,7 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
     error: null,
   });
   const renameQueryOpen = computed(() => renameQueryModal().open);
+  const addMenuOpen = signal(false);
   const pendingConfirm = signal<PendingConfirmAction | null>(null);
   const confirmBusy = signal(false);
 
@@ -195,6 +197,7 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
     } else if (meta.type === "category" && meta.kind) {
       return;
     } else if (meta.type === "object" && meta.kind) {
+      setDetailsContext(null);
       const list =
         objectsByScope()[scopeKey(meta.connectionId, meta.database, meta.schema, meta.kind)] ?? [];
       const summary = list.find((o) => o.name === meta.name);
@@ -580,7 +583,7 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
 
           {/* Right main sidebar: Items / Queries / History */}
           <View class="min-w-0 flex-1 bg-transparent">
-            <View class="flex-row items-center gap-1 border-b border-hairline px-2 py-1.5">
+            <View class="h-[34px] flex-row items-center gap-0.5 border-b border-hairline px-2">
               {(
                 [
                   { id: "items", label: () => t("navigator.tab_items") },
@@ -593,7 +596,7 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
                   <BaseButton
                     testID={`navigator-tab-${seg.id}`}
                     onPress={() => activeTab.set(seg.id)}
-                    class={`flex-1 items-center justify-center rounded-md py-1 ${
+                    class={`h-6 flex-1 items-center justify-center rounded-[6px] transition-colors duration-120 ${
                       selectedSeg()
                         ? isMac
                           ? "bg-foreground/14"
@@ -602,7 +605,7 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
                     }`}
                   >
                     <Text
-                      class={`text-[11.5px] ${
+                      class={`text-[11px] ${
                         selectedSeg()
                           ? "font-semibold text-foreground"
                           : "font-medium text-muted-foreground"
@@ -615,13 +618,14 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
               })}
             </View>
 
-            <View class="border-b border-hairline px-2 py-1.5">
+            <View class="flex-row items-center gap-1.5 border-b border-hairline px-2 py-1.5">
               <SearchInput
                 glass
                 value={filter()}
                 onChange={(v) => setFilterDebounced(v)}
                 placeholder={searchPlaceholder()}
                 accessibilityLabel={searchPlaceholder()}
+                class="min-w-0 flex-1"
               />
             </View>
 
@@ -643,12 +647,13 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
                     accessibilityLabel={t("shell.sidebar_title")}
                     renderItem={(entry: TreeEntry) => {
                       const meta = metaMap.get(entry.id);
-                      const indent = entry.depth * 14;
+                      const isCat = meta?.type === "category";
+                      const indent = entry.depth * 12;
                       const busy = () => isNodeLoading(meta);
                       return (
                         <View
                           testID={entry.id}
-                          class="h-[27px] w-full flex-row items-center gap-1.5 px-1.5"
+                          class="h-[25px] w-full flex-row items-center gap-1.5 px-1.5"
                           style={{ paddingLeft: indent + 6 }}
                           tooltip={<AppTooltip text={entry.label} />}
                           onContextMenu={(e) => {
@@ -659,20 +664,28 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
                           <If when={entry.folder}>
                             <Icon
                               name="chevron-right"
-                              size={12}
+                              size={11}
                               tone="muted-foreground"
                               class="transition-transform duration-120 group-aria-expanded:rotate-90"
                             />
                           </If>
                           <If when={!entry.folder}>
-                            <View class="w-3" />
+                            <View class="w-2.5" />
                           </If>
-                          <Icon
-                            name={iconForNode(meta)}
-                            size={13}
-                            tone={meta?.type === "category" ? "muted-foreground" : "primary"}
-                          />
-                          <Text class="min-w-0 flex-1 truncate text-xs text-foreground">
+                          <If when={!isCat}>
+                            <Icon
+                              name={iconForNode(meta)}
+                              size={13}
+                              tone="primary"
+                            />
+                          </If>
+                          <Text
+                            class={`min-w-0 flex-1 truncate ${
+                              isCat
+                                ? "text-[11.5px] font-semibold text-foreground/80"
+                                : "text-[12px] text-foreground"
+                            }`}
+                          >
                             {entry.label}
                           </Text>
                           <If when={busy()}>
@@ -680,7 +693,7 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
                           </If>
                           <If when={meta?.count !== undefined && meta.count > 0}>
                             <Text
-                              class="font-mono text-[10px] text-muted-foreground"
+                              class="font-mono text-[10px] text-muted-foreground/80"
                               style={{ fontVariant: ["tabular-nums"] }}
                             >
                               {meta?.count}
@@ -695,15 +708,15 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
               {activeTab() === "history" && renderHistoryPane()}
             </View>
 
-            <View class="flex-row items-center justify-between border-t border-hairline px-2 py-1">
-              <View class="flex-row items-center gap-1">
+            <View class="h-9 flex-row items-center justify-between border-t border-hairline px-2">
+              <View class="flex-row items-center gap-0.5">
                 <IconButton
                   testID="navigator-add-item"
                   icon="plus"
                   size="xs"
                   iconSize={12}
-                  accessibilityLabel={t("navigator.add_new_item")}
-                  tooltip={t("navigator.add_new_item")}
+                  accessibilityLabel={t("navigator.action_new_table")}
+                  tooltip={t("navigator.action_new_table")}
                   onPress={() => {
                     const c = conn();
                     const db = currentDb();
@@ -714,17 +727,95 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
                       openDesignerTab(c.id, "table", "", db, sc);
                     }
                   }}
-                  onContextMenu={(e) => openAddItemMenu(e.pagePosition)}
                 />
-                <Badge label={conn().name} tone="neutral" />
+                <Popover
+                  open={addMenuOpen()}
+                  onOpenChange={(open) => addMenuOpen.set(open)}
+                  placement="top"
+                  align="start"
+                  class="w-48 p-1"
+                  trigger={
+                    <IconButton
+                      testID="navigator-add-menu-btn"
+                      icon="chevron-down"
+                      size="xs"
+                      iconSize={12}
+                      accessibilityLabel={t("navigator.add_new_item")}
+                      tooltip={t("navigator.add_new_item")}
+                      onPress={() => {}}
+                    />
+                  }
+                >
+                  <View class="gap-0.5">
+                    <If when={conn().dialect !== "redis" && Boolean(currentDb())}>
+                      <View
+                        class="cursor-pointer rounded-md px-2.5 py-1.5 hover:bg-accent"
+                        onPress={() => {
+                          const c = conn();
+                          const db = currentDb();
+                          if (!db) return;
+                          const sc = c.dialect === "postgres" ? session.activeSchema() ?? "public" : null;
+                          openDesignerTab(c.id, "table", "", db, sc);
+                          addMenuOpen.set(false);
+                        }}
+                      >
+                        <Text class="text-xs text-foreground">{t("navigator.action_new_table")}</Text>
+                      </View>
+                      <View
+                        class="cursor-pointer rounded-md px-2.5 py-1.5 hover:bg-accent"
+                        onPress={() => {
+                          const c = conn();
+                          const db = currentDb();
+                          if (!db) return;
+                          const sc = c.dialect === "postgres" ? session.activeSchema() ?? "public" : null;
+                          openDesignerTab(c.id, "view", "", db, sc);
+                          addMenuOpen.set(false);
+                        }}
+                      >
+                        <Text class="text-xs text-foreground">{t("navigator.action_new_view")}</Text>
+                      </View>
+                      <View
+                        class="cursor-pointer rounded-md px-2.5 py-1.5 hover:bg-accent"
+                        onPress={() => {
+                          const c = conn();
+                          const db = currentDb();
+                          if (!db) return;
+                          const sc = c.dialect === "postgres" ? session.activeSchema() ?? "public" : null;
+                          openDesignerTab(c.id, "function", "", db, sc);
+                          addMenuOpen.set(false);
+                        }}
+                      >
+                        <Text class="text-xs text-foreground">
+                          {t("navigator.action_new_function")}
+                        </Text>
+                      </View>
+                    </If>
+                    <View class="my-0.5 h-px bg-hairline" />
+                    <View
+                      class="cursor-pointer rounded-md px-2.5 py-1.5 hover:bg-accent"
+                      onPress={() => {
+                        openQueryTabForConnection(conn().id, currentDb());
+                        addMenuOpen.set(false);
+                      }}
+                    >
+                      <Text class="text-xs text-foreground">{t("navigator.action_new_query")}</Text>
+                    </View>
+                    <If when={conn().dialect !== "sqlite" && conn().dialect !== "redis"}>
+                      <View
+                        class="cursor-pointer rounded-md px-2.5 py-1.5 hover:bg-accent"
+                        onPress={() => {
+                          openCreateDatabaseDialog(conn().id);
+                          addMenuOpen.set(false);
+                        }}
+                      >
+                        <Text class="text-xs text-foreground">
+                          {t("navigator.action_new_database")}
+                        </Text>
+                      </View>
+                    </If>
+                  </View>
+                </Popover>
               </View>
-              <RefreshButton
-                loading={isLoadingDbs()}
-                size="xs"
-                accessibilityLabel={t("common.refresh")}
-                tooltip={t("common.refresh")}
-                onPress={handleRefresh}
-              />
             </View>
           </View>
 

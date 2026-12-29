@@ -723,7 +723,7 @@ test("toggles right-dock AI Assistant, opens history/mention popovers, and manag
 
   // Open right dock via the single right-sidebar toggle and switch to the AI tab
   await app.press("id:titlebar-right-dock-toggle");
-  await app.waitFor("Inspector");
+  await app.waitFor("Details");
   await app.press("AI");
   await app.waitFor("id:ai-assistant-panel");
   await app.waitFor("Navidog AI Assistant");
@@ -1231,7 +1231,7 @@ test("AutoScrollView sticks to bottom on append and toggles floating jump-to-bot
   );
 
   await app.press("id:titlebar-right-dock-toggle");
-  await app.waitFor("Inspector");
+  await app.waitFor("Details");
   await app.press("AI");
   await app.waitFor("id:ai-message-scroll");
   assert(
@@ -1655,8 +1655,110 @@ test("TitleBar Safe Mode lock popover opens and switches Safe Mode on an active 
     await app.waitFor("id:safe-mode-option-alert2");
     await app.press("id:safe-mode-option-alert2");
     await app.waitUntil(() => app.layout("id:safe-mode-option-alert2") === null);
+
+    await app.press("id:titlebar-status-pill");
+    await app.waitFor("id:connection-info-popover");
+    await app.waitFor("Disconnect");
+    await app.waitFor("Reconnect");
   } finally {
     nativeApi.deleteConnection(connId);
+  }
+});
+
+test("Structure grid supports 11 columns, arrow-key navigation, dirty highlighting, Cmd+Z undo, and DDL/Triggers popovers", async () => {
+  const { unlink } = await import("fs/promises");
+  const dbPath = `/tmp/navidog-struct-test-${Date.now()}.sqlite`;
+  const connId = `test-struct-${Date.now()}`;
+
+  nativeApi.saveConnection({
+    id: connId,
+    name: "Struct UX Test",
+    dialect: "sqlite",
+    groupId: null,
+    color: "green",
+    host: "",
+    port: 0,
+    username: "",
+    database: "main",
+    sqlitePath: dbPath,
+    savePassword: false,
+    connectTimeoutSecs: 10,
+    readTimeoutSecs: 30,
+    charset: null,
+    extraParams: {},
+    ssl: { enabled: false, mode: "disable", caCertPath: null, clientCertPath: null, clientKeyPath: null },
+    ssh: { enabled: false, host: "", port: 22, username: "", authMethod: "password", privateKeyPath: null, saveSecret: false },
+    notes: null,
+    aiPolicy: "full",
+    aiRules: null,
+    readOnly: false,
+    isProduction: false,
+    safeMode: "silent",
+    redis: { mode: "standalone", db: 0, sentinelMasterName: null, nodes: [], keySeparator: ":" },
+  });
+
+  try {
+    await nativeApi.connect(connId);
+    await nativeApi.executeSql(
+      connId,
+      "CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, amount INTEGER DEFAULT 0); CREATE INDEX idx_orders_title ON orders (title); INSERT INTO orders (title, amount) VALUES ('Alpha', 10), ('Beta', 20);",
+      "main",
+    );
+    nativeApi.disconnect(connId);
+
+    const app = await open("./App.tsx", { width: 1400, height: 860, platform: "macos" });
+    await app.waitUntil(() => app.windowIds().includes("connection-manager"));
+    await app.waitFor("Struct UX Test");
+    await app.press(`id:conn-manager-connect-${connId}`);
+    await app.waitUntil(() => app.windowIds().includes("main"));
+    await app.waitFor("id:navigator");
+    await app.waitFor("orders");
+
+    // Open table tab and switch to Structure mode
+    await app.press("orders");
+    await app.press("orders");
+    await app.waitFor("id:table-mode-structure-btn");
+    await app.press("id:table-mode-structure-btn");
+    await app.waitFor("id:structure-columns-grid");
+    await app.waitFor("id:structure-row-0");
+    await app.waitFor("id:structure-row-1");
+    await app.waitFor("character_set");
+    await app.waitFor("foreign_key");
+
+    // Down arrow moves selection from row 0 (id) to row 1 (title) and updates Details panel
+    await app.press("id:titlebar-right-dock-toggle");
+    await app.waitFor("id:details-structure-column");
+    await app.keyboard.press("down");
+    await app.waitFor("id:structure-cell-1-name");
+    await app.waitUntil(() => app.value("label:column_name") === "title");
+
+    // Editing a column marks staged changes and Cmd+Z reverts the edit
+    await app.press("id:table-add-column-btn");
+    await app.waitFor("id:structure-row-3");
+    await app.keyboard.press("escape");
+    await app.press("id:structure-row-0");
+    await app.keyboard.press("mod+z");
+    await app.waitUntil(() => app.layout("id:structure-row-3") === null);
+
+    // DDL popover opens with full CREATE TABLE + CREATE INDEX statement
+    await app.press("id:table-ddl-btn");
+    await app.waitFor("id:table-ddl-popover");
+    await app.keyboard.press("escape");
+    await app.waitUntil(() => app.layout("id:table-ddl-popover") === null);
+
+    // Triggers popover opens with split layout and "+ Trigger" action
+    await app.press("id:table-triggers-btn");
+    await app.waitFor("id:table-triggers-popover");
+    await app.waitFor("id:triggers-popover-add-btn");
+    await app.keyboard.press("escape");
+  } finally {
+    nativeApi.disconnect(connId);
+    nativeApi.deleteConnection(connId);
+    try {
+      await unlink(dbPath);
+    } catch {
+      // ignore cleanup error
+    }
   }
 });
 

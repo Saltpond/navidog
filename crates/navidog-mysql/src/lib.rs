@@ -553,10 +553,12 @@ impl Session for MySqlSession {
             String,
             Option<String>,
             u32,
+            Option<String>,
+            Option<String>,
         )> = guard
             .conn_mut()
             .exec(
-                "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, EXTRA, COLUMN_COMMENT, ORDINAL_POSITION \
+                "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, EXTRA, COLUMN_COMMENT, ORDINAL_POSITION, CHARACTER_SET_NAME, COLLATION_NAME \
                  FROM information_schema.COLUMNS \
                  WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
                 (&db, table),
@@ -566,9 +568,10 @@ impl Session for MySqlSession {
         let columns: Vec<ColumnInfo> = col_rows
             .into_iter()
             .map(
-                |(name, data_type, nullable, key, default_value, extra, comment, ordinal)| {
+                |(name, data_type, nullable, key, default_value, extra, comment, ordinal, character_set, collation)| {
                     let (type_base, type_length, type_scale, type_suffix) =
                         navidog_db::split_type_args(&data_type);
+                    let extra_trimmed = extra.trim().to_owned();
                     ColumnInfo {
                         name,
                         data_type,
@@ -578,9 +581,16 @@ impl Session for MySqlSession {
                         type_scale,
                         type_suffix,
                         identity_kind: None,
+                        character_set: character_set.filter(|s| !s.is_empty()),
+                        collation: collation.filter(|s| !s.is_empty()),
+                        extra: if extra_trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(extra_trimmed.clone())
+                        },
                         nullable: nullable.eq_ignore_ascii_case("YES"),
                         primary_key: key.eq_ignore_ascii_case("PRI"),
-                        auto_increment: extra.to_ascii_lowercase().contains("auto_increment"),
+                        auto_increment: extra_trimmed.to_ascii_lowercase().contains("auto_increment"),
                         default_value,
                         comment: comment.filter(|c| !c.is_empty()),
                         ordinal,
@@ -657,10 +667,10 @@ impl Session for MySqlSession {
             entry.ref_columns.push(ref_col);
         }
 
-        let trig_rows: Vec<(String, String, String, String)> = guard
+        let trig_rows: Vec<(String, String, String, String, Option<String>)> = guard
             .conn_mut()
             .exec(
-                "SELECT TRIGGER_NAME, ACTION_TIMING, EVENT_MANIPULATION, ACTION_STATEMENT \
+                "SELECT TRIGGER_NAME, ACTION_TIMING, EVENT_MANIPULATION, ACTION_STATEMENT, CAST(CREATED AS CHAR) \
                  FROM information_schema.TRIGGERS \
                  WHERE EVENT_OBJECT_SCHEMA = ? AND EVENT_OBJECT_TABLE = ? ORDER BY TRIGGER_NAME",
                 (&db, table),
@@ -669,12 +679,31 @@ impl Session for MySqlSession {
 
         let triggers = trig_rows
             .into_iter()
-            .map(|(name, timing, event, body)| TriggerInfo {
+            .map(|(name, timing, event, body, created)| TriggerInfo {
                 name,
                 timing,
                 event,
                 body,
+                created: created.filter(|s| !s.is_empty()),
             })
+            .collect();
+
+        // MySQL 8.0.16+ exposes CHECK_CONSTRAINTS; gracefully fall back to empty on older servers.
+        let checks: Vec<CheckConstraintInfo> = guard
+            .conn_mut()
+            .exec::<(String, String), _, _>(
+                "SELECT tc.CONSTRAINT_NAME, cc.CHECK_CLAUSE \
+                 FROM information_schema.TABLE_CONSTRAINTS tc \
+                 JOIN information_schema.CHECK_CONSTRAINTS cc \
+                   ON tc.CONSTRAINT_SCHEMA = cc.CONSTRAINT_SCHEMA AND tc.CONSTRAINT_NAME = cc.CONSTRAINT_NAME \
+                 WHERE tc.TABLE_SCHEMA = ? AND tc.TABLE_NAME = ? AND tc.CONSTRAINT_TYPE = 'CHECK' \
+                 ORDER BY tc.CONSTRAINT_NAME",
+                (&db, table),
+            )
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, expression)| CheckConstraintInfo { name, expression })
             .collect();
 
         let (engine, collation, comment) = tbl_row.unwrap_or((None, None, None));
@@ -696,7 +725,7 @@ impl Session for MySqlSession {
             columns,
             indexes: idx_map.into_values().collect(),
             foreign_keys: fk_map.into_values().collect(),
-            checks: Vec::<CheckConstraintInfo>::new(),
+            checks,
             triggers,
         })
     }

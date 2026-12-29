@@ -56,6 +56,16 @@ pub struct DatasetCellDetail {
     pub bytes: Option<Vec<u8>>,
 }
 
+const MAX_UNDO_STEPS: usize = 100;
+
+#[derive(Debug, Clone)]
+struct DatasetUndoSnapshot {
+    overrides: HashMap<(usize, usize), CellValue>,
+    dirty_row_order: Vec<usize>,
+    deleted_rows: HashSet<usize>,
+    inserted_rows: Vec<Vec<CellValue>>,
+}
+
 /// Tabular dataset with O(1) cell reads and staged insert/update/delete overlays.
 #[derive(Debug, Clone)]
 pub struct GridDataset {
@@ -66,6 +76,7 @@ pub struct GridDataset {
     dirty_row_order: Vec<usize>,
     deleted_rows: HashSet<usize>,
     inserted_rows: Vec<Vec<CellValue>>,
+    undo_stack: Vec<DatasetUndoSnapshot>,
     rev: u64,
 }
 
@@ -78,6 +89,7 @@ impl GridDataset {
             dirty_row_order: Vec::new(),
             deleted_rows: HashSet::new(),
             inserted_rows: Vec::new(),
+            undo_stack: Vec::new(),
             rev: 1,
         }
     }
@@ -182,8 +194,36 @@ impl GridDataset {
         })
     }
 
-    /// Sets a typed cell value directly. Reverts base overrides when matching original value.
-    pub fn set_cell_value(&mut self, row: usize, col: usize, value: CellValue) -> bool {
+    fn capture_undo_snapshot(&self) -> DatasetUndoSnapshot {
+        DatasetUndoSnapshot {
+            overrides: self.overrides.clone(),
+            dirty_row_order: self.dirty_row_order.clone(),
+            deleted_rows: self.deleted_rows.clone(),
+            inserted_rows: self.inserted_rows.clone(),
+        }
+    }
+
+    fn push_undo_snapshot(&mut self, snapshot: DatasetUndoSnapshot) {
+        if self.undo_stack.len() >= MAX_UNDO_STEPS {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(snapshot);
+    }
+
+    /// Reverts the most recent staged mutation (cell edit, insert, delete, or paste).
+    pub fn undo_change(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop() else {
+            return false;
+        };
+        self.overrides = prev.overrides;
+        self.dirty_row_order = prev.dirty_row_order;
+        self.deleted_rows = prev.deleted_rows;
+        self.inserted_rows = prev.inserted_rows;
+        self.rev += 1;
+        true
+    }
+
+    fn set_cell_value_raw(&mut self, row: usize, col: usize, value: CellValue) -> bool {
         if col >= self.columns.len() {
             return false;
         }
@@ -222,6 +262,16 @@ impl GridDataset {
         false
     }
 
+    /// Sets a typed cell value directly. Reverts base overrides when matching original value.
+    pub fn set_cell_value(&mut self, row: usize, col: usize, value: CellValue) -> bool {
+        let snap = self.capture_undo_snapshot();
+        if self.set_cell_value_raw(row, col, value) {
+            self.push_undo_snapshot(snap);
+            return true;
+        }
+        false
+    }
+
     /// Commits raw text from an inline editor or drawer into `(row, col)`.
     /// Keeps SQL `NULL` untouched when the draft remains empty, and refuses to overwrite
     /// binary `Bytes` cells with plain text.
@@ -241,8 +291,7 @@ impl GridDataset {
         self.set_cell_value(row, col, parsed)
     }
 
-    /// Appends a new blank (all-NULL) pending row and returns its row index.
-    pub fn add_empty_row(&mut self) -> Option<usize> {
+    fn add_empty_row_raw(&mut self) -> Option<usize> {
         if self.columns.is_empty() {
             return None;
         }
@@ -253,16 +302,29 @@ impl GridDataset {
         Some(idx)
     }
 
+    /// Appends a new blank (all-NULL) pending row and returns its row index.
+    pub fn add_empty_row(&mut self) -> Option<usize> {
+        if self.columns.is_empty() {
+            return None;
+        }
+        let snap = self.capture_undo_snapshot();
+        let idx = self.add_empty_row_raw()?;
+        self.push_undo_snapshot(snap);
+        Some(idx)
+    }
+
     /// Duplicates an existing row (including staged overrides) as a pending insert row.
     pub fn duplicate_row(&mut self, row: usize) -> Option<usize> {
         if row >= self.row_count() || self.columns.is_empty() {
             return None;
         }
+        let snap = self.capture_undo_snapshot();
         let cloned: Vec<CellValue> = (0..self.columns.len())
             .map(|c| self.cell(row, c).cloned().unwrap_or(CellValue::Null))
             .collect();
         let idx = self.row_count();
         self.inserted_rows.push(cloned);
+        self.push_undo_snapshot(snap);
         self.rev += 1;
         Some(idx)
     }
@@ -271,6 +333,7 @@ impl GridDataset {
     /// selected pending inserted rows immediately.
     pub fn delete_rows(&mut self, rows: &[usize], toggle: bool) -> bool {
         let base_len = self.base_rows.len();
+        let snap = self.capture_undo_snapshot();
         let mut changed = false;
         let mut ins_to_remove: BTreeSet<usize> = BTreeSet::new();
 
@@ -300,6 +363,7 @@ impl GridDataset {
         }
 
         if changed {
+            self.push_undo_snapshot(snap);
             self.rev += 1;
         }
         changed
@@ -317,6 +381,7 @@ impl GridDataset {
         self.dirty_row_order.clear();
         self.deleted_rows.clear();
         self.inserted_rows.clear();
+        self.undo_stack.clear();
         self.rev += 1;
         true
     }
@@ -350,6 +415,7 @@ impl GridDataset {
         }
 
         self.base_rows.append(&mut self.inserted_rows);
+        self.undo_stack.clear();
         self.rev += 1;
         true
     }
@@ -373,6 +439,7 @@ impl GridDataset {
             return 0;
         }
 
+        let snap = self.capture_undo_snapshot();
         let mut modified = 0usize;
         for (r_off, line) in trimmed.split('\n').enumerate() {
             let target_row = anchor_row + r_off;
@@ -385,7 +452,7 @@ impl GridDataset {
                     continue;
                 }
                 while target_row >= self.row_count() {
-                    if self.add_empty_row().is_none() {
+                    if self.add_empty_row_raw().is_none() {
                         return modified;
                     }
                 }
@@ -397,10 +464,13 @@ impl GridDataset {
                     }
                     self.parse_input_for(target_row, orig_col, raw)
                 };
-                if self.set_cell_value(target_row, orig_col, val) {
+                if self.set_cell_value_raw(target_row, orig_col, val) {
                     modified += 1;
                 }
             }
+        }
+        if modified > 0 {
+            self.push_undo_snapshot(snap);
         }
         modified
     }
@@ -1152,5 +1222,36 @@ mod tests {
             tsv_export,
             format!("note\tblob\nfirst\\tsecond\\nthird\\\\end\t0x{expected_hex}")
         );
+    }
+
+    #[test]
+    fn undo_change_reverts_edits_inserts_deletes_and_pastes_step_by_step() {
+        let mut ds = GridDataset::new(
+            sample_cols(),
+            vec![vec![CellValue::Int(1), CellValue::Text("Alice".into()), CellValue::Null]],
+        );
+        assert!(!ds.undo_change());
+
+        assert!(ds.set_cell_from_input(0, 1, "Bob"));
+        assert!(ds.add_empty_row().is_some());
+        assert_eq!(ds.row_count(), 2);
+        assert!(ds.delete_rows(&[0], false));
+        assert!(ds.is_row_deleted(0));
+
+        // Undo delete
+        assert!(ds.undo_change());
+        assert!(!ds.is_row_deleted(0));
+        assert_eq!(ds.row_count(), 2);
+
+        // Undo insert
+        assert!(ds.undo_change());
+        assert_eq!(ds.row_count(), 1);
+        assert!(ds.is_cell_dirty(0, 1));
+
+        // Undo cell edit
+        assert!(ds.undo_change());
+        assert!(!ds.is_cell_dirty(0, 1));
+        assert_eq!(ds.cell(0, 1), Some(&CellValue::Text("Alice".into())));
+        assert!(!ds.undo_change());
     }
 }
