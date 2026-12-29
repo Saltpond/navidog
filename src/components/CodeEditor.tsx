@@ -22,6 +22,7 @@ export function CodeEditor(props: CodeEditorProps) {
     "classes",
     "fontSize",
     "lineHeight",
+    "folding",
     "decorations",
     "highlighting",
     "onChange",
@@ -54,6 +55,7 @@ export function CodeEditor(props: CodeEditorProps) {
   return (
     <BaseEditor
       {...rest}
+      folding={own.folding ?? false}
       highlighting={isSql() ? false : own.highlighting}
       decorations={mergedDecorations()}
       onChange={(ev) => {
@@ -74,8 +76,11 @@ export function CodeEditor(props: CodeEditorProps) {
       lineHeight={own.lineHeight ?? 19}
       class={`flex-1 bg-background ${own.class ?? ""}`}
       classes={{
-        gutter: "bg-surface-subtle border-r border-hairline text-muted-foreground",
-        activeLine: "bg-accent/35",
+        gutter: "bg-background pl-2 pr-2 text-muted-foreground/65",
+        lineNumber: "text-[11px] text-muted-foreground/65",
+        activeLineNumber: "text-foreground/75",
+        content: "pl-1.5 pr-2 py-1.5",
+        activeLine: "bg-accent/25",
         selection: "bg-selection text-foreground",
         ...own.classes,
       }}

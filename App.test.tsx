@@ -61,6 +61,20 @@ import {
   serializeFilterRows,
   TABLE_FILTER_STORAGE_KEY,
 } from "./src/features/table-viewer/filterStore";
+import {
+  buildDrawerHexDump,
+  bytesToHexDump,
+  tryPrettyJson,
+  utf8Encode,
+} from "./src/features/table-viewer/cellDrawerFormat";
+import {
+  applyQueryRowLimit,
+  beautifySql,
+  computeCursorLocation,
+  matchesResultSearch,
+  replaceResultSearchValue,
+  uglifySql,
+} from "./src/features/query/querySqlHelpers";
 
 function assert(cond: unknown, msg: string): void {
   if (!cond) throw new Error(`Assertion failed: ${msg}`);
@@ -500,16 +514,24 @@ test("opens SQL Query Workbench and supports saving local .sql query files", asy
   // Click the single unified toolbar New Query button (must not freeze/throw infinite loop)
   await app.press("id:titlebar-new-query-btn");
   await app.waitFor("id:query-workbench");
-  await app.waitFor("Run All");
-  await app.waitFor("Save");
-  await app.waitFor("Save As...");
-  await app.waitFor("Messages");
+  await app.waitFor("id:query-editor-bar");
+  await app.waitFor("id:query-bottom-bar");
+  await app.waitFor("id:query-ai-menu");
+  await app.waitFor("id:query-limit-menu");
+  await app.waitFor("id:query-beautify-btn");
+  await app.waitFor("id:query-run-btn");
+  await app.waitFor("No limit");
+  await app.waitFor("Beautify");
+  await app.waitFor("Run Current");
+  await app.waitFor("Data");
+  await app.waitFor("Message");
   await app.waitFor("Explain");
-  await app.waitFor("History");
-  await app.waitFor("Snippets");
+  await app.waitFor("Export...");
 
-  // Opening Save dialog on an untitled query prompts for the `.sql` file name
-  await app.press("Save");
+  // Opening Run dropdown -> Add to Queries on an untitled query prompts for the `.sql` file name
+  await app.press("id:query-run-menu");
+  await app.waitFor("Add to Queries");
+  await app.press("Add to Queries");
   await app.waitFor("Save Query");
   await app.waitFor("Query Name");
   await app.press("Cancel");
@@ -1258,7 +1280,7 @@ test("AutoScrollView sticks to bottom on append and toggles floating jump-to-bot
 
   await app.press("id:titlebar-right-dock-toggle");
   await app.waitFor("Details");
-  await app.press("AI");
+  await app.press("id:dock-tab-ai");
   await app.waitFor("id:ai-message-scroll");
   assert(
     app.layout("id:ai-message-scroll-bottom-btn") === null,
@@ -1802,6 +1824,96 @@ test("Structure grid supports 11 columns, arrow-key navigation, dirty highlighti
       // ignore cleanup error
     }
   }
+});
+
+test("cell value drawer format switching preserves UTF-8 text and binary bytes across Text/JSON/Hex toggles", () => {
+  const chineseTitle = "美国国债 2027-01-15";
+  const utf8 = utf8Encode(chineseTitle);
+  // "美" in UTF-8 is E7 BE 8E (must never be truncated with & 0xff)
+  assert(
+    utf8[0] === 0xe7 && utf8[1] === 0xbe && utf8[2] === 0x8e,
+    `expected UTF-8 bytes for 美 (E7 BE 8E), got ${Array.from(utf8.slice(0, 3)).join(",")}`,
+  );
+
+  const hexFirst = buildDrawerHexDump(chineseTitle, null);
+  assert(hexFirst.includes("E7 BE 8E"), `expected UTF-8 hex dump, got:\n${hexFirst}`);
+
+  // Simulate repeatedly toggling text -> json -> hex -> text -> hex -> json
+  let textState = chineseTitle;
+  for (let i = 0; i < 6; i++) {
+    const pretty = tryPrettyJson(textState);
+    if (pretty.valid) textState = pretty.formatted;
+    const hex = buildDrawerHexDump(textState, null);
+    assert(hex === hexFirst, `hex dump drifted on toggle ${i}`);
+    assert(textState === chineseTitle, `canonical text corrupted on toggle ${i}: ${textState}`);
+  }
+
+  // Binary raw bytes stay exact regardless of text state
+  const raw = new Uint8Array([0x00, 0xff, 0x41, 0x42]);
+  const binHex = buildDrawerHexDump("ignored", raw);
+  assert(
+    binHex === bytesToHexDump(raw) && binHex.includes("00 FF 41 42") && binHex.includes("|..AB|"),
+    `binary hex dump mismatch: ${binHex}`,
+  );
+});
+
+test("TablePlus SQL query helpers handle cursor location, row limit injection, beautify/uglify, and result search", () => {
+  const sample = "SELECT * FROM t\nWHERE id = 1\nAND name = 'ok';";
+  const pos = computeCursorLocation(sample, 1, 5);
+  assert(
+    pos.line === 2 && pos.column === 6 && pos.location === 21,
+    `unexpected cursor position: ${JSON.stringify(pos)}`,
+  );
+
+  // Row limit applies to bare SELECT/WITH, skips existing LIMIT and DML
+  assert(
+    applyQueryRowLimit("mysql", "SELECT * FROM users;", 500) === "SELECT * FROM users LIMIT 500;",
+    "should inject LIMIT 500 before trailing semicolon",
+  );
+  assert(
+    applyQueryRowLimit("mysql", "SELECT * FROM users LIMIT 100;", 500) ===
+      "SELECT * FROM users LIMIT 100;",
+    "should preserve explicit LIMIT",
+  );
+  assert(
+    applyQueryRowLimit("mysql", "UPDATE users SET active = 1;", 500) ===
+      "UPDATE users SET active = 1;",
+    "should not modify UPDATE statements",
+  );
+
+  // Beautify indentation modes & Uglify
+  const rawSql = "select id, name from users where a = 1 and b = 'hello   world';";
+  const tabFormatted = beautifySql("mysql", rawSql, {
+    indentWith: "tab",
+    indentWidth: 4,
+    indentType: "standard",
+  });
+  assert(tabFormatted.includes("\n\tAND"), `expected tab-indented AND, got:\n${tabFormatted}`);
+
+  const tabularRight = beautifySql("mysql", rawSql, {
+    indentWith: "spaces",
+    indentWidth: 2,
+    indentType: "tabular-right",
+  });
+  assert(
+    tabularRight.includes("  FROM users") && tabularRight.includes("SELECT id"),
+    `expected right-aligned tabular clauses, got:\n${tabularRight}`,
+  );
+
+  const uglified = uglifySql("SELECT id,\n  name -- drop comment\nFROM users\nWHERE msg = 'a   b';");
+  assert(
+    uglified === "SELECT id, name FROM users WHERE msg = 'a   b';",
+    `unexpected uglified SQL: ${uglified}`,
+  );
+
+  // Result search and replace helpers
+  assert(matchesResultSearch("Hello World", "world", "contains", false), "case-insensitive contains");
+  assert(!matchesResultSearch("Hello World", "world", "contains", true), "case-sensitive contains");
+  assert(
+    replaceResultSearchValue("Hello World", "world", "Navidog", "contains", false) ===
+      "Hello Navidog",
+    "case-insensitive replace mismatch",
+  );
 });
 
 test("single-clicking sidebar tables opens a replaceable italic preview tab until pinned by double-click", async () => {

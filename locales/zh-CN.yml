@@ -532,11 +532,46 @@ grid:
 query:
   untitled: 未命名查询
   run: 运行
+  run_current: 运行当前
   run_selected: 运行选中
   run_all: 运行全部
   cancel: 取消
   explain: 解释
   format: 格式化
+  beautify: 美化
+  uglify: 压缩
+  indent_with: 缩进方式
+  indent_width: 缩进宽度
+  indent_type: 缩进风格
+  indent_tab: Tab
+  indent_spaces: 空格
+  indent_standard: 标准
+  indent_tabular_left: 左对齐表格式
+  indent_tabular_right: 右对齐表格式
+  no_limit: 无限制
+  limit_rows: "%{count} 行"
+  add_to_queries: 添加到查询
+  save_sql_as: 另存 SQL 为...
+  default_run: 默认运行
+  change_shortcuts: 修改快捷键...
+  cursor_status: "第 %{line} 行，第 %{column} 列，位置 %{location}"
+  editor_options: 查询选项
+  tab_data: 数据
+  tab_message: 消息
+  export_ellipsis: 导出...
+  rows_count: "%{count} 行"
+  pin_result: 固定结果
+  search_results: 搜索结果
+  search_any_column: 任意列
+  search_contains: 包含
+  search_equals: 等于
+  search_starts_with: 开头为
+  search_ends_with: 结尾为
+  search_placeholder: 搜索
+  search_done: 完成
+  search_match_case: 区分大小写
+  search_replace: 替换
+  search_replace_all: 全部
   save_query: 保存查询
   save_as: 另存为...
   save_name_label: 查询名称

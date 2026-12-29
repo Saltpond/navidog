@@ -14,6 +14,11 @@
 - Polish the Table Viewer Structure mode, sidebar, and Details inspector to align with TablePlus: unify Data/Structure row selection tint, add Up/Down keyboard row navigation, expand Structure grid to all 11 schema columns with native dropdown menus and per-cell/Details dirty highlighting, support `Cmd/Ctrl+Z` step undo and `Cmd/Ctrl+S` commit for both Data and Structure edits, show full table+index DDL and split Triggers popovers from the bottom bar, allow inline editing of table comments in Details with dirty highlighting, and align the left sidebar chrome and footer height.
 - Remove the legacy Objects home tab, redesign the Indexes tab to match the Structure spreadsheet grid, unify modal dialogs into a clean borderless TablePlus-style sheet, streamline sidebar and Table Viewer bottom bar chrome, and add VS Code-style italic preview tabs on single-click in the sidebar (replaced on next single-click and pinned on double-click of the table or tab title).
 - Build against Native Shell 0.11.1 and sync `navidog-data-table` with upstream `nsh-base` 0.11.1 improvements (proportional scrollbar projection, single-line break folding, Shift-wheel horizontal scrolling, column-update cell refreshes, and focus handling).
+- Redesign the SQL Query Workbench to match TablePlus: move controls into a compact editor footer bar (caret readout, AI menu, Row Limit selector, Beautify/Uglify split button with indent settings, and Run Current/All split button with default mode and Save actions), streamline the result bottom bar (`Data | Message | Explain`, elapsed time, row count, pin, inline result Search & Replace, and `Export...`), remove the redundant DataGrid top strip, show only muted comments beneath column header names, and blend code editor line-number gutters seamlessly with the editor background.
+
+### 🐛 Bug Fixes
+
+- Fix cell value drawer corruption when toggling between Text, JSON, and Hex tabs by deriving UTF-8 hex dumps non-destructively without overwriting the canonical cell text.
 
 ## 0.1.0-alpha.3 - 2026-12-25
 

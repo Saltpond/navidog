@@ -7,7 +7,6 @@ export interface ColumnHeaderMenuParams {
   x: number;
   y: number;
   columnName: string;
-  showType: boolean;
   showComment: boolean;
   frozen: boolean;
   anyFrozen: boolean;
@@ -15,7 +14,6 @@ export interface ColumnHeaderMenuParams {
   atDefaultOrder: boolean;
   onSelectColumn: () => void;
   onCopyFieldName: () => void;
-  onToggleShowType: () => void;
   onToggleShowComment: () => void;
   onHideColumn: () => void;
   onFreezeThrough: () => void;
@@ -30,11 +28,6 @@ export function showColumnHeaderContextMenu(p: ColumnHeaderMenuParams): void {
     [
       { label: t("grid.select_column"), onSelect: p.onSelectColumn },
       { label: t("grid.copy_field_name"), onSelect: p.onCopyFieldName },
-      {
-        label: t("grid.show_type"),
-        checked: p.showType,
-        onSelect: p.onToggleShowType,
-      },
       {
         label: t("grid.show_comment"),
         checked: p.showComment,
@@ -80,6 +73,7 @@ export interface GridContextMenuParams {
   onSetNull: (row: number, col: number) => void;
   onCopyCell: (row: number, col: number) => void;
   onInspectCell?: (row: number, col: number) => void;
+  onOpenRowDetails?: (row: number) => void;
   onCopy: (format: CopyFormat) => void;
   onPaste: () => void;
   onInsertRow?: () => void;
@@ -118,6 +112,12 @@ export function showGridContextMenu(p: GridContextMenuParams): void {
         ? {
             label: t("grid.value_drawer_title"),
             onSelect: () => p.onInspectCell?.(row!, col!),
+          }
+        : null,
+      row != null && row >= 0 && row < rowCount && p.onOpenRowDetails
+        ? {
+            label: t("grid.row_details"),
+            onSelect: () => p.onOpenRowDetails?.(row),
           }
         : null,
       hasCell ? { type: "separator" as const } : null,

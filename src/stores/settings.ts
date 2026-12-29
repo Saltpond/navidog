@@ -10,6 +10,10 @@ import { nativeApi } from "../lib/native";
 export type LanguageMode = "system" | "en" | "zh-CN";
 export type UpdateChannel = "stable" | "nightly";
 export type StartupBehavior = "connection-manager" | "restore-last-connection";
+export type QueryDefaultRunMode = "current" | "all";
+export type SqlIndentWith = "tab" | "spaces";
+export type SqlIndentWidth = 2 | 4 | 8;
+export type SqlIndentType = "standard" | "tabular-left" | "tabular-right";
 
 export interface AppSettings {
   appearance: AppearanceMode;
@@ -20,6 +24,11 @@ export interface AppSettings {
   editorFontSize: number;
   gridFontSize: number;
   autoCommit: boolean;
+  queryRowLimit: number | null;
+  queryDefaultRunMode: QueryDefaultRunMode;
+  sqlIndentWith: SqlIndentWith;
+  sqlIndentWidth: SqlIndentWidth;
+  sqlIndentType: SqlIndentType;
   updateChannel: UpdateChannel;
   autoCheckUpdates: boolean;
   debugLogging: boolean;
@@ -36,6 +45,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   editorFontSize: 12,
   gridFontSize: 12,
   autoCommit: true,
+  queryRowLimit: null,
+  queryDefaultRunMode: "current",
+  sqlIndentWith: "spaces",
+  sqlIndentWidth: 2,
+  sqlIndentType: "standard",
   updateChannel: "stable",
   autoCheckUpdates: true,
   debugLogging: false,

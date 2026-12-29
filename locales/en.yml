@@ -532,11 +532,46 @@ grid:
 query:
   untitled: Untitled Query
   run: Run
+  run_current: Run Current
   run_selected: Run Selected
   run_all: Run All
   cancel: Cancel
   explain: Explain
   format: Format
+  beautify: Beautify
+  uglify: Uglify
+  indent_with: Indent with
+  indent_width: Indent width
+  indent_type: Indent type
+  indent_tab: Tab
+  indent_spaces: Spaces
+  indent_standard: Standard
+  indent_tabular_left: Tabular left
+  indent_tabular_right: Tabular right
+  no_limit: No limit
+  limit_rows: "%{count} rows"
+  add_to_queries: Add to Queries
+  save_sql_as: Save SQL as...
+  default_run: Default
+  change_shortcuts: Change Shortcut Keys...
+  cursor_status: "line %{line}, column %{column}, location %{location}"
+  editor_options: Query Options
+  tab_data: Data
+  tab_message: Message
+  export_ellipsis: Export...
+  rows_count: "%{count} rows"
+  pin_result: Pin result
+  search_results: Search results
+  search_any_column: Any column
+  search_contains: Contains
+  search_equals: Equals
+  search_starts_with: Starts with
+  search_ends_with: Ends with
+  search_placeholder: Search
+  search_done: Done
+  search_match_case: Match Case
+  search_replace: Replace
+  search_replace_all: All
   save_query: Save Query
   save_as: Save As...
   save_name_label: Query Name

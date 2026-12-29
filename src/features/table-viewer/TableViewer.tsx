@@ -73,31 +73,14 @@ import {
 } from "./TableBottomBar";
 import { TableDialogs } from "./TableDialogs";
 import { TableFilterBar, type ActiveFilterPopup, type FocusHandle } from "./TableFilterBar";
+import {
+  buildDrawerHexDump,
+  tryPrettyJson,
+  type CellDrawerFormat,
+} from "./cellDrawerFormat";
 
 /** In-memory hidden-columns preferences keyed by table filter key so reopening keeps column state. */
 const hiddenColumnsCache = new Map<string, Set<string>>();
-
-function bytesToHexDump(bytes: Uint8Array | number[]): string {
-  const lines: string[] = [];
-  for (let i = 0; i < bytes.length; i += 16) {
-    const chunk = Array.from(bytes.slice(i, i + 16));
-    const offset = i.toString(16).padStart(8, "0");
-    const hex = chunk.map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
-    const ascii = chunk
-      .map((b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : "."))
-      .join("");
-    lines.push(`${offset}  ${hex.padEnd(47, " ")}  |${ascii}|`);
-  }
-  return lines.join("\n");
-}
-
-function tryPrettyJson(text: string): { formatted: string; valid: boolean } {
-  try {
-    return { formatted: JSON.stringify(JSON.parse(text), null, 2), valid: true };
-  } catch {
-    return { formatted: text, valid: false };
-  }
-}
 
 /**
  * Bounded LRU registry of mounted TableViewer native datasets.
@@ -309,8 +292,10 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
 
   // Side Value Drawer (reads 1 cell on demand from Rust)
   const drawerCell = signal<{ row: number; col: number } | null>(null);
-  const drawerFormat = signal<"text" | "json" | "hex">("text");
+  const drawerFormat = signal<CellDrawerFormat>("text");
   const drawerText = signal("");
+  const drawerRawBytes = signal<Uint8Array | number[] | null>(null);
+  const drawerHexText = () => buildDrawerHexDump(drawerText(), drawerRawBytes());
 
   const hasPrimaryKey = () => pageData()?.columns.some((c) => c.primaryKey) ?? false;
   const isView = () => props.tab.objectKind === "view";
@@ -846,15 +831,18 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
     const detail = nativeApi.getDatasetCellDetail(dsId, row, col);
     drawerCell.set({ row, col });
     if (!detail || detail.kind === "null") {
+      drawerRawBytes.set(null);
       drawerFormat.set("text");
       drawerText.set("");
       return;
     }
     if (detail.kind === "bytes") {
+      drawerRawBytes.set(detail.bytes ?? []);
       drawerFormat.set("hex");
-      drawerText.set(bytesToHexDump(detail.bytes ?? []));
+      drawerText.set(detail.text ?? "");
       return;
     }
+    drawerRawBytes.set(null);
     const str = detail.text;
     const trimmed = str.trim();
     if (
@@ -1299,25 +1287,21 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
         }
         drawerFormat={drawerFormat()}
         onChangeDrawerFormat={(nextFmt) => {
-          const target = drawerCell();
-          const dsId = pageData()?.datasetId;
           drawerFormat.set(nextFmt);
-          if (!target || dsId == null) return;
-          const detail = nativeApi.getDatasetCellDetail(dsId, target.row, target.col);
-          if (nextFmt === "json") {
-            drawerText.set(tryPrettyJson(drawerText()).formatted);
-          } else if (nextFmt === "hex") {
-            if (detail?.kind === "bytes") {
-              drawerText.set(bytesToHexDump(detail.bytes ?? []));
-            } else {
-              const bytes = Array.from(drawerText()).map((ch) => ch.charCodeAt(0) & 0xff);
-              drawerText.set(bytesToHexDump(bytes));
+          if (nextFmt === "json" && drawerRawBytes() === null) {
+            const pretty = tryPrettyJson(drawerText());
+            if (pretty.valid) {
+              drawerText.set(pretty.formatted);
             }
           }
         }}
         drawerText={drawerText()}
-        onChangeDrawerText={(v) => drawerText.set(v)}
-        canEdit={canEdit()}
+        drawerHexText={drawerHexText()}
+        onChangeDrawerText={(v) => {
+          if (drawerRawBytes() !== null) drawerRawBytes.set(null);
+          drawerText.set(v);
+        }}
+        canEdit={canEdit() && drawerRawBytes() === null}
         onSetDrawerNull={() => {
           const target = drawerCell();
           const dsId = pageData()?.datasetId;

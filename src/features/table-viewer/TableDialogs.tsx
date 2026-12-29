@@ -1,6 +1,7 @@
 import { Scroll, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Button, CodeEditor, DrawerSheet, ModalDialog, Tabs } from "../../components";
+import type { CellDrawerFormat } from "./cellDrawerFormat";
 
 export interface TableDialogsProps {
   previewOpen: boolean;
@@ -16,9 +17,10 @@ export interface TableDialogsProps {
   drawerTitle: string;
   drawerOpen: boolean;
   onCloseDrawer: () => void;
-  drawerFormat: "text" | "json" | "hex";
-  onChangeDrawerFormat: (fmt: "text" | "json" | "hex") => void;
+  drawerFormat: CellDrawerFormat;
+  onChangeDrawerFormat: (fmt: CellDrawerFormat) => void;
   drawerText: string;
+  drawerHexText: string;
   onChangeDrawerText: (val: string) => void;
   canEdit: boolean;
   onSetDrawerNull: () => void;
@@ -101,8 +103,8 @@ export function TableDialogs(props: TableDialogsProps) {
 
           <View class="flex-1 overflow-hidden rounded-md border border-border">
             <If when={props.drawerFormat === "hex"}>
-              <Scroll class="flex-1 bg-surface-subtle p-3">
-                <Text class="font-mono text-xs leading-5 text-foreground">{props.drawerText}</Text>
+              <Scroll class="flex-1 bg-background p-3">
+                <Text class="font-mono text-xs leading-5 text-foreground">{props.drawerHexText}</Text>
               </Scroll>
             </If>
             <If when={props.drawerFormat !== "hex"}>

@@ -50,6 +50,7 @@ import {
   PanelLeft,
   PanelRight,
   Pencil,
+  Pin,
   Play,
   Plug,
   Plus,
@@ -103,6 +104,7 @@ export type IconName =
   | "settings"
   | "sidebar-left"
   | "sidebar-right"
+  | "pin"
   | "key"
   | "link"
   | "plug"
@@ -179,6 +181,7 @@ const LUCIDE_MAP: Record<IconName, string> = {
   settings: Settings,
   "sidebar-left": PanelLeft,
   "sidebar-right": PanelRight,
+  pin: Pin,
   key: Key,
   link: Link,
   plug: Plug,

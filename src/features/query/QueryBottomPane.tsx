@@ -1,4 +1,4 @@
-import { Scroll, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import {
   AutoScrollView,
@@ -6,13 +6,16 @@ import {
   Button,
   CopyErrorButton,
   DataGrid,
+  DropdownMenu,
+  DropdownMenuItem,
   ErrorBanner,
   Icon,
   IconButton,
   LoadingOverlay,
   ModalDialog,
-  Tabs,
+  Separator,
   TextInput,
+  type CopyFormat,
 } from "../../components";
 import type {
   Dialect,
@@ -20,7 +23,7 @@ import type {
   SqlHistoryEntry,
   SqlSnippet,
 } from "../../lib/native";
-import { QueryResultEditor } from "./QueryResultEditor";
+import { QueryResultEditor, type QueryResultEditBridge } from "./QueryResultEditor";
 import { aiStreaming } from "../../stores/ai";
 
 export interface QueryMessage {
@@ -44,7 +47,6 @@ export interface BoundQueryResult {
 
 export interface QueryBottomPaneProps {
   bottomTab: string;
-  bottomTabs: Array<{ id: string; label: string }>;
   onSelectBottomTab: (id: string) => void;
   running: boolean;
   activeResultIndex: number | null;
@@ -53,6 +55,13 @@ export interface QueryBottomPaneProps {
   onRefreshResultStatement: (entry: BoundQueryResult, resultIndex: number) => Promise<void>;
   messages: QueryMessage[];
   explainResult: QueryResultSet | null;
+  lastElapsedMs: number | null;
+  pinnedResult: boolean;
+  onTogglePinResult: () => void;
+  searchOpen: boolean;
+  onToggleSearch: () => void;
+  onCloseSearch: () => void;
+  onExportResult: (format: CopyFormat) => void;
   history: SqlHistoryEntry[];
   onClearHistory: () => void;
   snippets: SqlSnippet[];
@@ -70,27 +79,114 @@ export interface QueryBottomPaneProps {
   onFixErrorWithAi?: (message: QueryMessage) => void;
 }
 
-/** Bottom results/messages/explain/history/snippets pane and save-snippet modal for QueryWorkbench. */
+/**
+ * TablePlus-aligned bottom pane for QueryWorkbench:
+ * - Clean content surface (Data grid, Message log, Explain plan, History, Snippets)
+ * - Single bottom bar: [Data | Message | Explain] + elapsed ms | row count | [Pin] [Search] [Export...]
+ */
 export function QueryBottomPane(props: QueryBottomPaneProps) {
+  const editBridge = signal<QueryResultEditBridge | null>(null);
+
+  const gridResults = () =>
+    props.results
+      .map((entry, idx) => ({ entry, idx }))
+      .filter(({ entry }) => entry.result.columns.length > 0);
+
+  const activeGridEntry = () => {
+    if (props.activeResultIndex !== null) {
+      const found = props.results[props.activeResultIndex];
+      if (found && found.result.columns.length > 0) return found;
+    }
+    return gridResults()[0]?.entry ?? null;
+  };
+
+  const isDataMode = () => props.bottomTab.startsWith("result-") || props.bottomTab === "data";
+  const isMessageMode = () => props.bottomTab === "messages";
+  const isExplainMode = () => props.bottomTab === "explain";
+
+  const activeElapsedMs = (): number | null => {
+    if (isDataMode() && activeGridEntry()) return activeGridEntry()!.result.elapsedMs;
+    if (isExplainMode() && props.explainResult) return props.explainResult.elapsedMs;
+    return props.lastElapsedMs;
+  };
+
+  const activeRowCount = (): number | null => {
+    if (isDataMode()) {
+      const bridge = editBridge();
+      if (bridge && activeGridEntry()) return bridge.rowCount;
+      return activeGridEntry()?.result.rowCount ?? null;
+    }
+    if (isExplainMode() && props.explainResult) return props.explainResult.rowCount;
+    return null;
+  };
+
+  const canExport = () => {
+    if (isExplainMode()) {
+      return Boolean(props.explainResult?.datasetId != null && props.explainResult.rowCount > 0);
+    }
+    const entry = activeGridEntry();
+    return Boolean(entry?.result.datasetId != null && entry.result.rowCount > 0);
+  };
+
+  const selectDataMode = () => {
+    const firstGrid = gridResults()[0];
+    if (firstGrid) {
+      props.onSelectBottomTab(`result-${firstGrid.idx}`);
+    } else {
+      props.onSelectBottomTab("data");
+    }
+  };
+
   return (
     <View class="flex-1 bg-background">
-      {/* Bottom result/messages/explain/history/snippets tab bar */}
-      <View class="flex-row items-center justify-between border-b border-hairline bg-surface-subtle px-2.5">
-        <Tabs
-          variant="underline"
-          value={props.bottomTab}
-          items={props.bottomTabs}
-          onChange={props.onSelectBottomTab}
-        />
-        <If when={props.bottomTab === "history" && props.history.length > 0}>
-          <Button
-            size="xs"
-            variant="ghost"
-            label={t("common.clear")}
-            onPress={props.onClearHistory}
-          />
-        </If>
-      </View>
+      {/* Multi-result switcher strip (shown only when >1 result grid exists in Data mode) */}
+      <If when={!props.running && isDataMode() && gridResults().length > 1}>
+        <View class="h-7 shrink-0 flex-row items-center gap-1 border-b border-hairline bg-surface-subtle/60 px-2.5">
+          <Each of={gridResults()} key={(item) => `res-${item.idx}`}>
+            {(item) => {
+              const tabId = () => `result-${item().idx}`;
+              const active = () => props.bottomTab === tabId();
+              return (
+                <Button
+                  size="xs"
+                  variant={active() ? "secondary" : "ghost"}
+                  label={`${t("query.tab_results", { index: item().idx + 1 })} (${item().entry.result.rowCount})`}
+                  class="h-5 px-2"
+                  onPress={() => props.onSelectBottomTab(tabId())}
+                />
+              );
+            }}
+          </Each>
+        </View>
+      </If>
+
+      {/* Contextual sub-header when viewing History or Snippets from the options menu */}
+      <If when={props.bottomTab === "history" || props.bottomTab === "snippets"}>
+        <View class="h-8 shrink-0 flex-row items-center justify-between border-b border-hairline bg-surface-subtle/60 px-2.5">
+          <Text class="text-xs font-medium text-foreground">
+            {props.bottomTab === "history" ? t("query.tab_history") : t("query.tab_snippets")}
+          </Text>
+          <View class="flex-row items-center gap-1">
+            <If when={props.bottomTab === "history" && props.history.length > 0}>
+              <Button
+                size="xs"
+                variant="ghost"
+                label={t("common.clear")}
+                onPress={props.onClearHistory}
+              />
+            </If>
+            <If when={props.bottomTab === "snippets"}>
+              <Button
+                size="xs"
+                variant="outline"
+                icon="plus"
+                label={t("query.new_snippet")}
+                onPress={props.onOpenNewSnippet}
+              />
+            </If>
+          </View>
+        </View>
+      </If>
 
       {/* Running overlay */}
       <If when={props.running}>
@@ -98,21 +194,33 @@ export function QueryBottomPane(props: QueryBottomPaneProps) {
       </If>
 
       {/* Result Set Grid (editable when single-table SELECT) */}
-      <If when={!props.running && props.activeResultIndex !== null}>
+      <If when={!props.running && isDataMode()}>
         {() => {
-          const idx = props.activeResultIndex!;
-          const entry = () => props.results[idx];
+          const idx = () => props.activeResultIndex ?? gridResults()[0]?.idx ?? -1;
+          const entry = () => (idx() >= 0 ? props.results[idx()] : undefined);
           return (
-            <If when={Boolean(entry())}>
-              <QueryResultEditor
-                result={entry()!.result}
-                connectionId={entry()!.connectionId}
-                database={entry()!.database}
-                schema={entry()!.schema}
-                dialect={entry()!.dialect}
-                onApplied={() => props.onRefreshResultStatement(entry()!, idx)}
-              />
-            </If>
+            <View class="flex-1 bg-background">
+              <If
+                when={Boolean(entry() && entry()!.result.columns.length > 0)}
+                else={
+                  <View class="flex-1 items-center justify-center p-6">
+                    <Text class="text-xs text-muted-foreground">{t("common.no_results")}</Text>
+                  </View>
+                }
+              >
+                <QueryResultEditor
+                  result={entry()!.result}
+                  connectionId={entry()!.connectionId}
+                  database={entry()!.database}
+                  schema={entry()!.schema}
+                  dialect={entry()!.dialect}
+                  searchOpen={props.searchOpen}
+                  onCloseSearch={props.onCloseSearch}
+                  onApplied={() => props.onRefreshResultStatement(entry()!, idx())}
+                  onEditBridgeChange={(bridge) => editBridge.set(bridge)}
+                />
+              </If>
+            </View>
           );
         }}
       </If>
@@ -248,15 +356,6 @@ export function QueryBottomPane(props: QueryBottomPaneProps) {
       {/* Snippets tab */}
       <If when={props.bottomTab === "snippets"}>
         <Scroll class="flex-1 p-2">
-          <View class="mb-2 flex-row justify-end">
-            <Button
-              size="xs"
-              variant="outline"
-              icon="plus"
-              label={t("query.new_snippet")}
-              onPress={props.onOpenNewSnippet}
-            />
-          </View>
           <If when={props.snippets.length === 0}>
             <View class="items-center justify-center p-6">
               <Text class="text-xs text-muted-foreground">{t("common.no_results")}</Text>
@@ -295,6 +394,177 @@ export function QueryBottomPane(props: QueryBottomPaneProps) {
           </View>
         </Scroll>
       </If>
+
+      {/* TablePlus-aligned bottom bar (Image #5): [Data | Message | Explain] + ms | row count | [Pin] [Search] [Export...] */}
+      <View
+        testID="query-bottom-bar"
+        class="h-9 shrink-0 flex-row items-center justify-between gap-2 border-t border-hairline bg-background px-2.5"
+      >
+        {/* Left: segmented switch + elapsed ms + contextual inline edit actions */}
+        <View class="shrink-0 flex-row items-center gap-2">
+          <View
+            testID="query-view-mode-switch"
+            class="flex-row items-center rounded-[6px] bg-foreground/[0.06] p-0.5"
+            style={{ borderCurve: "continuous" }}
+          >
+            <Button
+              testID="query-mode-data-btn"
+              size="xs"
+              variant={isDataMode() ? "primary" : "ghost"}
+              label={t("query.tab_data")}
+              class="h-[22px] rounded-[5px] px-2.5"
+              onPress={selectDataMode}
+            />
+            <View
+              class={`h-3 w-px ${!isDataMode() && !isMessageMode() ? "bg-border/70" : "bg-transparent"}`}
+            />
+            <Button
+              testID="query-mode-message-btn"
+              size="xs"
+              variant={isMessageMode() ? "primary" : "ghost"}
+              label={t("query.tab_message")}
+              class="h-[22px] rounded-[5px] px-2.5"
+              onPress={() => props.onSelectBottomTab("messages")}
+            />
+            <View
+              class={`h-3 w-px ${!isMessageMode() && !isExplainMode() ? "bg-border/70" : "bg-transparent"}`}
+            />
+            <Button
+              testID="query-mode-explain-btn"
+              size="xs"
+              variant={isExplainMode() ? "primary" : "ghost"}
+              label={t("query.tab_explain")}
+              class="h-[22px] rounded-[5px] px-2.5"
+              onPress={() => props.onSelectBottomTab("explain")}
+            />
+          </View>
+
+          <If when={activeElapsedMs() !== null}>
+            <Text
+              class="font-mono text-[11px] text-muted-foreground"
+              style={{ fontVariant: ["tabular-nums"] }}
+            >
+              {activeElapsedMs()} ms
+            </Text>
+          </If>
+
+          {/* Compact inline edit actions for single-table editable SELECT results */}
+          <If when={isDataMode() && Boolean(editBridge()?.canEdit && activeGridEntry())}>
+            {() => {
+              const bridge = () => editBridge()!;
+              return (
+                <View class="flex-row items-center gap-0.5">
+                  <Separator vertical class="mx-1 h-3.5" />
+                  <IconButton
+                    icon="plus"
+                    size="xs"
+                    accessibilityLabel={t("grid.add_row")}
+                    tooltip={t("grid.add_row")}
+                    onPress={() => bridge().addNewRow()}
+                  />
+                  <If when={bridge().selectedRowCount > 0}>
+                    <IconButton
+                      icon="trash"
+                      size="xs"
+                      accessibilityLabel={t("grid.delete_rows")}
+                      tooltip={t("grid.delete_rows")}
+                      onPress={() => bridge().deleteSelectedRows()}
+                    />
+                  </If>
+                  <If when={bridge().pendingChangeCount > 0}>
+                    <IconButton
+                      icon="check"
+                      size="xs"
+                      disabled={bridge().applying}
+                      accessibilityLabel={t("grid.apply_changes")}
+                      tooltip={t("grid.apply_changes")}
+                      onPress={() => bridge().applyChanges()}
+                    />
+                    <IconButton
+                      icon="x"
+                      size="xs"
+                      disabled={bridge().applying}
+                      accessibilityLabel={t("grid.discard_changes")}
+                      tooltip={t("grid.discard_changes")}
+                      onPress={() => bridge().discardChanges()}
+                    />
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      label={`${t("common.preview_sql")} (${bridge().pendingChangeCount})`}
+                      onPress={() => bridge().openSqlPreview()}
+                    />
+                  </If>
+                </View>
+              );
+            }}
+          </If>
+        </View>
+
+        {/* Center: row count */}
+        <Text
+          testID="query-bottom-row-count"
+          class="min-w-0 flex-1 truncate text-center font-mono text-[11px] text-muted-foreground"
+          style={{ fontVariant: ["tabular-nums"] }}
+        >
+          {activeRowCount() !== null
+            ? t("query.rows_count", { count: activeRowCount()! })
+            : ""}
+        </Text>
+
+        {/* Right: Pin, Search toggle, Export... */}
+        <View class="shrink-0 flex-row items-center gap-1.5">
+          <IconButton
+            testID="query-pin-result-btn"
+            icon="pin"
+            size="xs"
+            active={props.pinnedResult}
+            accessibilityLabel={t("query.pin_result")}
+            tooltip={t("query.pin_result")}
+            onPress={props.onTogglePinResult}
+          />
+          <IconButton
+            testID="query-search-toggle-btn"
+            icon="search"
+            size="xs"
+            variant={props.searchOpen ? "primary" : "ghost"}
+            active={props.searchOpen}
+            accessibilityLabel={t("query.search_results")}
+            tooltip={t("query.search_results")}
+            onPress={props.onToggleSearch}
+          />
+          <DropdownMenu
+            placement="top"
+            align="end"
+            trigger={
+              <Button
+                testID="query-export-btn"
+                size="xs"
+                variant="soft"
+                disabled={!canExport()}
+                label={t("query.export_ellipsis")}
+              />
+            }
+          >
+            <DropdownMenuItem
+              label={t("grid.export_csv")}
+              onSelect={() => props.onExportResult("csv")}
+            />
+            <DropdownMenuItem
+              label={t("grid.export_json")}
+              onSelect={() => props.onExportResult("json")}
+            />
+            <DropdownMenuItem
+              label={t("grid.export_sql")}
+              onSelect={() => props.onExportResult("insert")}
+            />
+            <DropdownMenuItem
+              label={t("grid.export_tsv")}
+              onSelect={() => props.onExportResult("tsv")}
+            />
+          </DropdownMenu>
+        </View>
+      </View>
 
       {/* Save Snippet Modal */}
       <ModalDialog

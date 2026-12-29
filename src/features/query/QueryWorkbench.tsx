@@ -1,23 +1,17 @@
-import { cleanup, Clipboard, effect, keymap, signal, Text, View } from "nsh";
+import { writeFile } from "fs/promises";
+import { cleanup, Clipboard, effect, keymap, signal, View } from "nsh";
 import type { EditorCompletionItem, EditorCompletionKind, EditorRef } from "nsh/base";
+import { FileDialog, isAvailable as desktopAvailable } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import {
-  Badge,
   Button,
   CodeEditor,
-  DropdownMenu,
-  DropdownMenuItem,
   ErrorBanner,
   Field,
-  Icon,
-  LoadingIndicator,
   ModalDialog,
   ResizablePanel,
   ResizablePanelGroup,
-  Select,
-  Separator,
-  Switch,
-  type TabOption,
+  type CopyFormat,
 } from "../../components";
 import { showContextMenu } from "../../lib/contextMenu";
 import {
@@ -47,18 +41,27 @@ import {
   snippets,
   sqlHistory,
 } from "../../stores/connections";
-import { settings } from "../../stores/settings";
+import { settings, updateSettings } from "../../stores/settings";
 import { guardWriteAction, type WriteRiskLevel } from "../../stores/safeMode";
 import { triggerEditorAiAction } from "../../stores/ai";
 import {
   activeTabId,
+  openSettings,
   registerQueryBridge,
   statusInfo,
+  toggleAiPanel,
   unregisterQueryBridge,
   updateWorkspaceTab,
   type WorkspaceTab,
 } from "../../stores/workspace";
 import { QueryBottomPane, type BoundQueryResult, type QueryMessage } from "./QueryBottomPane";
+import { QueryEditorBar } from "./QueryEditorBar";
+import {
+  applyQueryRowLimit,
+  beautifySql,
+  computeCursorLocation,
+  uglifySql,
+} from "./querySqlHelpers";
 
 type MessageLine = QueryMessage;
 
@@ -163,6 +166,12 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   const explainResult = signal<QueryResultSet | null>(null);
   const messages = signal<MessageLine[]>([]);
   const bottomTab = signal("messages");
+  const lastElapsedMs = signal<number | null>(null);
+  const pinnedResult = signal(false);
+  const searchOpen = signal(false);
+
+  // Live editor caret coordinates for the TablePlus status readout
+  const cursorPos = signal({ line: 1, column: 1, location: 0 });
 
   // Debounce persisting full draft SQL into `tabsById` so typing never triggers
   // per-keystroke full-workspace JSON serialization or sibling tab re-renders.
@@ -255,8 +264,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   const availableDatabases = () => {
     const connId = selectedConnId();
     if (!connId) return [];
-    const list = databasesByConn()[connId] ?? [];
-    return list.map((d) => ({ value: d.name, label: d.name }));
+    return (databasesByConn()[connId] ?? []).map((d) => d.name);
   };
 
   const refreshHistory = () => {
@@ -405,27 +413,33 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
       if (!allowed || closed) return;
     }
 
+    const effectiveSql = applyQueryRowLimit(runDialect, text, settings().queryRowLimit);
     const mayMutateSchema = sqlMayMutateSchema(runDialect, text);
     const myToken = ++cancelToken;
     running.set(true);
     try {
-      const exec = await nativeApi.executeSql(connId, text, runDb);
+      const exec = await nativeApi.executeSql(connId, effectiveSql, runDb);
       if (closed || myToken !== cancelToken) {
         disposeRawResultSets(exec.results);
         return;
       }
 
       const prevResults = results();
-      results.set(
-        exec.results.map((result) => ({
-          result,
-          connectionId: connId,
-          database: runDb,
-          schema: runSchema,
-          dialect: runDialect,
-        })),
-      );
-      disposeBoundResults(prevResults);
+      const nextBound = exec.results.map((result) => ({
+        result,
+        connectionId: connId,
+        database: runDb,
+        schema: runSchema,
+        dialect: runDialect,
+      }));
+      const startOffset = pinnedResult() ? prevResults.length : 0;
+      if (pinnedResult()) {
+        results.set([...prevResults, ...nextBound]);
+      } else {
+        results.set(nextBound);
+        disposeBoundResults(prevResults);
+      }
+      lastElapsedMs.set(exec.totalElapsedMs);
       const nextMsgs: MessageLine[] = [];
       let totalRows = 0;
       exec.results.forEach((res, idx) => {
@@ -452,7 +466,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
       });
       messages.set(nextMsgs);
       const firstGridIdx = exec.results.findIndex((r) => r.columns.length > 0);
-      bottomTab.set(firstGridIdx >= 0 ? `result-${firstGridIdx}` : "messages");
+      bottomTab.set(firstGridIdx >= 0 ? `result-${startOffset + firstGridIdx}` : "messages");
       if (activeConnectionId() === connId) {
         statusInfo.update((prev) => ({
           ...prev,
@@ -527,10 +541,136 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   };
 
   const formatCurrentSql = () => {
-    const formatted = nativeApi.formatSql(currentDialect(), sql());
+    const cur = settings();
+    const formatted = beautifySql(currentDialect(), sql(), {
+      indentWith: cur.sqlIndentWith,
+      indentWidth: cur.sqlIndentWidth,
+      indentType: cur.sqlIndentType,
+    });
     sql.set(formatted);
     editorRef?.setValue(formatted);
     scheduleDraftSqlPersist();
+  };
+
+  const uglifyCurrentSql = () => {
+    const minified = uglifySql(sql());
+    sql.set(minified);
+    editorRef?.setValue(minified);
+    scheduleDraftSqlPersist();
+  };
+
+  const saveSqlAsFile = async () => {
+    const content = sql();
+    if (!desktopAvailable) {
+      triggerSave(true);
+      return;
+    }
+    try {
+      const baseName = (savedName() || props.tab.title || "query")
+        .replace(/\.sql$/i, "")
+        .replace(/[^\w.-]+/g, "_");
+      const targetPath = await FileDialog.saveFile({
+        fileName: `${baseName}.sql`,
+        filters: [{ name: "SQL", extensions: ["sql"] }],
+        title: t("query.save_sql_as"),
+        buttonLabel: t("common.save"),
+      });
+      if (!targetPath) return;
+      await writeFile(targetPath, content);
+      statusInfo.update((prev) => ({ ...prev, message: targetPath }));
+    } catch (err) {
+      pushMessage("error", err instanceof Error ? err.message : String(err));
+      bottomTab.set("messages");
+    }
+  };
+
+  const exportActiveResult = async (format: CopyFormat) => {
+    const activeExplain = bottomTab() === "explain" ? explainResult() : null;
+    const activeIdx = activeResultIndex();
+    const activeEntry =
+      activeIdx !== null
+        ? results()[activeIdx]
+        : results().find((entry) => entry.result.columns.length > 0);
+    const target = activeExplain ?? activeEntry?.result ?? null;
+    if (!target || target.datasetId == null || target.rowCount === 0 || target.columns.length === 0) {
+      return;
+    }
+    const rowIndices: number[] = [];
+    for (let r = 0; r < target.rowCount; r++) rowIndices.push(r);
+    const colIndices: number[] = [];
+    for (let c = 0; c < target.columns.length; c++) colIndices.push(c);
+    const table = target.editableTable ?? (activeExplain ? "explain_plan" : "query_result");
+    const exportFormat = format === "tsv" ? "tsv_export" : format;
+    const content = nativeApi.formatDatasetSelection(
+      target.datasetId,
+      exportFormat,
+      rowIndices,
+      colIndices,
+      activeEntry?.dialect ?? currentDialect(),
+      table,
+    );
+    if (!desktopAvailable) {
+      await Clipboard.writeText(content);
+      return;
+    }
+    const meta: Record<CopyFormat, { ext: string; name: string }> = {
+      csv: { ext: "csv", name: "CSV" },
+      json: { ext: "json", name: "JSON" },
+      insert: { ext: "sql", name: "SQL" },
+      tsv: { ext: "tsv", name: "TSV" },
+    };
+    const { ext, name } = meta[format];
+    try {
+      const targetPath = await FileDialog.saveFile({
+        fileName: `${table}.${ext}`,
+        filters: [{ name, extensions: [ext] }],
+        title: t("grid.export"),
+        buttonLabel: t("grid.export"),
+      });
+      if (!targetPath) return;
+      await writeFile(targetPath, content);
+    } catch (err) {
+      pushMessage("error", err instanceof Error ? err.message : String(err));
+      bottomTab.set("messages");
+    }
+  };
+
+  const handleSelectConnection = (nextCid: string) => {
+    selectedConnId.set(nextCid);
+    const found = connections().find((c) => c.id === nextCid);
+    const nextDb =
+      found?.database ??
+      (found?.dialect === "sqlite"
+        ? "main"
+        : (databasesByConn()[nextCid]?.[0]?.name ?? ""));
+    const nextSchema =
+      found?.dialect === "postgres"
+        ? (nextCid === activeConnectionId() ? (activeSchema() ?? "public") : "public")
+        : "";
+    selectedDatabase.set(nextDb);
+    selectedSchema.set(nextSchema);
+    if (!savedName()) {
+      updateWorkspaceTab(props.tab.id, {
+        title: formatNewQueryTabTitle(found?.name, nextDb || null),
+        connectionId: nextCid,
+        database: nextDb || undefined,
+        schema: nextSchema || undefined,
+      });
+    }
+  };
+
+  const handleSelectDatabase = (nextDb: string) => {
+    selectedDatabase.set(nextDb);
+    if (currentDialect() !== "postgres") {
+      selectedSchema.set("");
+    }
+    if (!savedName()) {
+      updateWorkspaceTab(props.tab.id, {
+        title: formatNewQueryTabTitle(currentConn()?.name, nextDb || null),
+        database: nextDb || undefined,
+        schema: currentDialect() === "postgres" ? (selectedSchema() || undefined) : undefined,
+      });
+    }
   };
 
   const handleTx = async (action: "begin" | "commit" | "rollback") => {
@@ -739,54 +879,38 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   effect(() => {
     if (activeTabId() !== props.tab.id) return;
     registerGlobalActionHandlers({
-      onRunQuery: () => void runSql(false),
+      onRunQuery: () => void runSql(settings().queryDefaultRunMode === "all"),
       onRunAll: () => void runSql(true),
       onSaveOrApply: () => triggerSave(false),
     });
   });
 
-  // The code editor binds Command+Enter to insert-line-below. Take that key only while this editor is focused.
+  // Editor-focused TablePlus query shortcuts (Cmd+Enter, Cmd+Shift+Enter, Cmd+I, Cmd+Shift+I, Cmd+Shift+S)
   const editorFocused = signal(false);
   effect(() => {
     if (activeTabId() !== props.tab.id || !editorFocused()) return;
-    return keymap.bind(
-      SHORTCUTS.runQueryAlt,
-      () => {
-        void runSql(false);
+    const unbind = keymap.bind(
+      {
+        [SHORTCUTS.runQueryAlt]: () => {
+          void runSql(settings().queryDefaultRunMode === "all");
+        },
+        "mod+shift+enter": () => {
+          void runSql(true);
+        },
+        "mod+i": () => {
+          formatCurrentSql();
+        },
+        "mod+shift+i": () => {
+          uglifyCurrentSql();
+        },
+        "mod+shift+s": () => {
+          void saveSqlAsFile();
+        },
       },
       { when: "always", overFocused: true },
     );
+    return unbind;
   });
-
-  const bottomTabs = (): TabOption[] => {
-    const out: TabOption[] = [];
-    results().forEach((entry, idx) => {
-      if (entry.result.columns.length > 0) {
-        out.push({
-          id: `result-${idx}`,
-          label: t("query.tab_results", { index: idx + 1 }),
-          badge: String(entry.result.rowCount),
-        });
-      }
-    });
-    out.push({
-      id: "messages",
-      label: t("query.tab_messages"),
-      badge: messages().length > 0 ? String(messages().length) : undefined,
-    });
-    out.push({ id: "explain", label: t("query.tab_explain") });
-    out.push({
-      id: "history",
-      label: t("query.tab_history"),
-      badge: sqlHistory().length > 0 ? String(sqlHistory().length) : undefined,
-    });
-    out.push({
-      id: "snippets",
-      label: t("query.tab_snippets"),
-      badge: snippets().length > 0 ? String(snippets().length) : undefined,
-    });
-    return out;
-  };
 
   const activeResultIndex = (): number | null => {
     const id = bottomTab();
@@ -797,302 +921,198 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
 
   return (
     <View class="flex-1 bg-background" testID="query-workbench">
-      {/* Query toolbar */}
-      <View class="flex-row items-center justify-between gap-2 border-b border-hairline bg-surface-subtle px-2.5 py-1.5">
-        <View class="flex-1 flex-row items-center gap-1 overflow-hidden">
-          <Select
-            value={selectedConnId()}
-            options={connections().map((c) => ({ value: c.id, label: c.name }))}
-            placeholder={t("app.no_connection")}
-            class="max-w-[155px]"
-            onChange={(v) => {
-              const nextCid = v ?? "";
-              selectedConnId.set(nextCid);
-              const found = connections().find((c) => c.id === nextCid);
-              const nextDb =
-                found?.database ??
-                (found?.dialect === "sqlite"
-                  ? "main"
-                  : (databasesByConn()[nextCid]?.[0]?.name ?? ""));
-              const nextSchema =
-                found?.dialect === "postgres"
-                  ? (nextCid === activeConnectionId() ? (activeSchema() ?? "public") : "public")
-                  : "";
-              selectedDatabase.set(nextDb);
-              selectedSchema.set(nextSchema);
-              if (!savedName()) {
-                updateWorkspaceTab(props.tab.id, {
-                  title: formatNewQueryTabTitle(found?.name, nextDb || null),
-                  connectionId: nextCid,
-                  database: nextDb || undefined,
-                  schema: nextSchema || undefined,
-                });
-              }
-            }}
-            accessibilityLabel="Query connection"
-          />
-          <If when={availableDatabases().length > 0}>
-            <Select
-              value={selectedDatabase()}
-              options={availableDatabases()}
-              placeholder={t("connection.database")}
-              class="max-w-[125px]"
-              onChange={(v) => {
-                const nextDb = v ?? "";
-                selectedDatabase.set(nextDb);
-                if (currentDialect() !== "postgres") {
-                  selectedSchema.set("");
-                }
-                if (!savedName()) {
-                  updateWorkspaceTab(props.tab.id, {
-                    title: formatNewQueryTabTitle(currentConn()?.name, nextDb || null),
-                    database: nextDb || undefined,
-                    schema: currentDialect() === "postgres" ? (selectedSchema() || undefined) : undefined,
-                  });
-                }
-              }}
-              accessibilityLabel="Query database"
-            />
-          </If>
-          <Separator vertical class="mx-0.5 h-4" />
-          <If when={!running()}>
-            <Button
-              size="xs"
-              variant="primary"
-              icon="play"
-              label={t("query.run")}
-              onPress={() => void runSql(false)}
-            />
-            <Button
-              size="xs"
-              variant="outline"
-              label={t("query.run_all")}
-              onPress={() => void runSql(true)}
-            />
-          </If>
-          <If when={running()}>
-            <View class="flex-row items-center gap-2">
-              <Button
-                size="xs"
-                variant="danger"
-                icon="square"
-                label={t("query.cancel")}
-                onPress={cancelRunning}
-              />
-              <LoadingIndicator label={t("app.running")} />
-            </View>
-          </If>
-          <Button
-            size="xs"
-            variant="ghost"
-            icon="zap"
-            disabled={running()}
-            label={t("query.explain")}
-            onPress={() => void runExplain()}
-          />
-          <Button
-            size="xs"
-            variant="ghost"
-            icon="sparkles"
-            label={t("query.format")}
-            onPress={formatCurrentSql}
-          />
-          <Button
-            size="xs"
-            variant="ghost"
-            icon="save"
-            label={t("common.save")}
-            tooltip={t("query.save_query")}
-            onPress={() => triggerSave(false)}
-          />
-          <Button
-            size="xs"
-            variant="ghost"
-            label={t("query.save_as")}
-            onPress={() => triggerSave(true)}
-          />
-          <DropdownMenu
-            align="end"
-            trigger={
-              <Button
-                testID="query-ai-menu"
-                size="xs"
-                variant="ghost"
-                icon="sparkles"
-                label={t("ai.tab_label")}
-              />
-            }
-          >
-            <DropdownMenuItem
-              icon="sparkles"
-              label={t("ai.explain_sql")}
-              disabled={sql().trim().length === 0}
-              onSelect={() => void askAiForEditor("explain")}
-            />
-            <DropdownMenuItem
-              icon="zap"
-              label={t("ai.optimize_sql")}
-              disabled={sql().trim().length === 0}
-              onSelect={() => void askAiForEditor("optimize")}
-            />
-            <DropdownMenuItem
-              icon="alert-triangle"
-              label={t("ai.fix_with_ai")}
-              disabled={sql().trim().length === 0}
-              onSelect={() => void askAiForEditor("fix")}
-            />
-          </DropdownMenu>
-        </View>
-
-        {/* Explicit transaction controls */}
-        <View class="flex-row items-center gap-2">
-          <Switch
-            checked={autoCommit()}
-            onChange={(checked) => {
-              autoCommit.set(checked);
-              if (!checked && !inTransaction()) {
-                void handleTx("begin");
-              }
-            }}
-            label={autoCommit() ? t("query.tx_autocommit") : t("query.tx_manual")}
-          />
-          <If when={!autoCommit()}>
-            <View class="flex-row items-center gap-1">
-              <If when={!inTransaction()}>
-                <Button size="xs" variant="outline" busy={txBusy()} label={t("query.tx_begin")} onPress={() => void handleTx("begin")} />
-              </If>
-              <If when={inTransaction()}>
-                <Badge label="TX OPEN" tone="warning" />
-                <Button size="xs" variant="primary" busy={txBusy()} label={t("query.tx_commit")} onPress={() => void handleTx("commit")} />
-                <Button size="xs" variant="danger" busy={txBusy()} label={t("query.tx_rollback")} onPress={() => void handleTx("rollback")} />
-              </If>
-            </View>
-          </If>
-        </View>
-      </View>
-
-      {/* Split Editor + Results */}
+      {/* TablePlus-aligned vertical split: SQL Editor (+ bottom action bar) | Results (+ bottom bar) */}
       <ResizablePanelGroup
         axis="vertical"
         class="flex-1"
         handleClass="bg-border group-hover:bg-primary/60 group-active:bg-primary"
       >
-        <ResizablePanel size={280} minSize={120} class="flex-1">
-          <CodeEditor
-            ref={(r) => {
-              editorRef = r;
-            }}
-            value={sql()}
-            language="sql"
-            fontSize={settings().editorFontSize || 12}
-            placeholder="SELECT * FROM ..."
-            completion
-            completionTriggerCharacters={["."]}
-            onFocus={() => editorFocused.set(true)}
-            onBlur={() => {
-              editorFocused.set(false);
-              flushDraftSqlPersist();
-            }}
-            onChange={({ value }) => {
-              sql.set(value);
-              const isDirty = savedName()
-                ? value !== lastSavedSql()
-                : value.trim().length > 0;
-              updateWorkspaceTab(props.tab.id, { dirty: isDirty });
-              scheduleDraftSqlPersist();
-            }}
-            onContextMenu={(ev) => {
-              showContextMenu(
-                [
-                  {
-                    label: t("query.run"),
-                    shortcut: "mod+r",
-                    disabled: running(),
-                    onSelect: () => void runSql(false),
-                  },
-                  {
-                    label: t("query.run_all"),
-                    shortcut: "mod+shift+r",
-                    disabled: running(),
-                    onSelect: () => void runSql(true),
-                  },
-                  {
-                    label: t("query.explain"),
-                    disabled: running(),
-                    onSelect: () => void runExplain(),
-                  },
-                  { type: "separator" },
-                  {
-                    label: t("query.format"),
-                    onSelect: formatCurrentSql,
-                  },
-                  {
-                    label: t("query.new_snippet"),
-                    onSelect: () => snippetDialogOpen.set(true),
-                  },
-                  { type: "separator" },
-                  {
-                    label: t("ai.explain_sql"),
-                    disabled: sql().trim().length === 0,
-                    onSelect: () => void askAiForEditor("explain"),
-                  },
-                  {
-                    label: t("ai.optimize_sql"),
-                    disabled: sql().trim().length === 0,
-                    onSelect: () => void askAiForEditor("optimize"),
-                  },
-                  { type: "separator" },
-                  {
-                    label: t("common.copy"),
-                    onSelect: () => {
-                      if (editorRef) {
-                        void editorRef.selectedText().then((sel) => {
-                          void Clipboard.writeText(sel || sql());
+        <ResizablePanel size={280} minSize={120} class="flex-1 bg-background">
+          <View class="flex-1 bg-background">
+            <CodeEditor
+              ref={(r) => {
+                editorRef = r;
+              }}
+              value={sql()}
+              language="sql"
+              fontSize={settings().editorFontSize || 12}
+              placeholder="SELECT * FROM ..."
+              completion
+              completionTriggerCharacters={["."]}
+              onFocus={() => editorFocused.set(true)}
+              onBlur={() => {
+                editorFocused.set(false);
+                flushDraftSqlPersist();
+              }}
+              onSelectionChange={({ selections }) => {
+                const primary = selections[selections.length - 1];
+                if (!primary) return;
+                const next = computeCursorLocation(sql(), primary.head.line, primary.head.column);
+                const prev = cursorPos();
+                if (
+                  prev.line !== next.line ||
+                  prev.column !== next.column ||
+                  prev.location !== next.location
+                ) {
+                  cursorPos.set(next);
+                }
+              }}
+              onChange={({ value }) => {
+                sql.set(value);
+                const isDirty = savedName()
+                  ? value !== lastSavedSql()
+                  : value.trim().length > 0;
+                updateWorkspaceTab(props.tab.id, { dirty: isDirty });
+                scheduleDraftSqlPersist();
+              }}
+              onContextMenu={(ev) => {
+                showContextMenu(
+                  [
+                    {
+                      label: t("query.run_current"),
+                      shortcut: "mod+enter",
+                      disabled: running(),
+                      onSelect: () => void runSql(false),
+                    },
+                    {
+                      label: t("query.run_all"),
+                      shortcut: "mod+shift+enter",
+                      disabled: running(),
+                      onSelect: () => void runSql(true),
+                    },
+                    {
+                      label: t("query.explain"),
+                      disabled: running(),
+                      onSelect: () => void runExplain(),
+                    },
+                    { type: "separator" },
+                    {
+                      label: t("query.beautify"),
+                      shortcut: "mod+i",
+                      onSelect: formatCurrentSql,
+                    },
+                    {
+                      label: t("query.uglify"),
+                      shortcut: "mod+shift+i",
+                      onSelect: uglifyCurrentSql,
+                    },
+                    {
+                      label: t("query.new_snippet"),
+                      onSelect: () => snippetDialogOpen.set(true),
+                    },
+                    { type: "separator" },
+                    {
+                      label: t("ai.explain_sql"),
+                      disabled: sql().trim().length === 0,
+                      onSelect: () => void askAiForEditor("explain"),
+                    },
+                    {
+                      label: t("ai.optimize_sql"),
+                      disabled: sql().trim().length === 0,
+                      onSelect: () => void askAiForEditor("optimize"),
+                    },
+                    { type: "separator" },
+                    {
+                      label: t("common.copy"),
+                      onSelect: () => {
+                        if (editorRef) {
+                          void editorRef.selectedText().then((sel) => {
+                            void Clipboard.writeText(sel || sql());
+                          });
+                        } else {
+                          void Clipboard.writeText(sql());
+                        }
+                      },
+                    },
+                    {
+                      label: t("common.paste"),
+                      onSelect: () => {
+                        void Clipboard.readText().then((txt) => {
+                          if (txt) insertIntoEditor(txt);
                         });
-                      } else {
-                        void Clipboard.writeText(sql());
-                      }
+                      },
                     },
-                  },
-                  {
-                    label: t("common.paste"),
-                    onSelect: () => {
-                      void Clipboard.readText().then((txt) => {
-                        if (txt) insertIntoEditor(txt);
-                      });
-                    },
-                  },
-                ],
-                { x: ev.x, y: ev.y },
-              );
-            }}
-            onCompletionRequest={(req) => {
-              if (!editorRef) return;
-              try {
-                const rawItems = nativeApi.completeSql(
-                  currentDialect(),
-                  sql(),
-                  req.offset,
-                  buildCompletionCatalog(),
+                  ],
+                  { x: ev.x, y: ev.y },
                 );
-                const mapped: EditorCompletionItem[] = rawItems.map((item) => ({
-                  label: item.label,
-                  insertText: item.insertText,
-                  kind: mapCompletionKind(item.kind),
-                  detail: item.detail ?? null,
-                }));
-                editorRef.presentCompletions(req.id, mapped, false);
-              } catch {
-                editorRef.presentCompletions(req.id, [], false);
-              }
-            }}
-          />
+              }}
+              onCompletionRequest={(req) => {
+                if (!editorRef) return;
+                try {
+                  const rawItems = nativeApi.completeSql(
+                    currentDialect(),
+                    sql(),
+                    req.offset,
+                    buildCompletionCatalog(),
+                  );
+                  const mapped: EditorCompletionItem[] = rawItems.map((item) => ({
+                    label: item.label,
+                    insertText: item.insertText,
+                    kind: mapCompletionKind(item.kind),
+                    detail: item.detail ?? null,
+                  }));
+                  editorRef.presentCompletions(req.id, mapped, false);
+                } catch {
+                  editorRef.presentCompletions(req.id, [], false);
+                }
+              }}
+            />
+
+            <QueryEditorBar
+              cursorLine={cursorPos().line}
+              cursorColumn={cursorPos().column}
+              cursorLocation={cursorPos().location}
+              running={running()}
+              hasSql={sql().trim().length > 0}
+              rowLimit={settings().queryRowLimit}
+              onChangeRowLimit={(limit) => updateSettings({ queryRowLimit: limit })}
+              indentWith={settings().sqlIndentWith}
+              indentWidth={settings().sqlIndentWidth}
+              indentType={settings().sqlIndentType}
+              onChangeIndentWith={(val) => updateSettings({ sqlIndentWith: val })}
+              onChangeIndentWidth={(val) => updateSettings({ sqlIndentWidth: val })}
+              onChangeIndentType={(val) => updateSettings({ sqlIndentType: val })}
+              defaultRunMode={settings().queryDefaultRunMode}
+              onChangeDefaultRunMode={(mode) => updateSettings({ queryDefaultRunMode: mode })}
+              autoCommit={autoCommit()}
+              inTransaction={inTransaction()}
+              txBusy={txBusy()}
+              onToggleAutoCommit={(checked) => {
+                autoCommit.set(checked);
+                if (!checked && !inTransaction()) {
+                  void handleTx("begin");
+                }
+              }}
+              onTxAction={(action) => void handleTx(action)}
+              connectionOptions={connections().map((c) => ({ id: c.id, name: c.name }))}
+              selectedConnectionId={selectedConnId()}
+              onSelectConnection={handleSelectConnection}
+              databaseOptions={availableDatabases()}
+              selectedDatabase={selectedDatabase()}
+              onSelectDatabase={handleSelectDatabase}
+              onBeautify={formatCurrentSql}
+              onUglify={uglifyCurrentSql}
+              onRunCurrent={() => void runSql(false)}
+              onRunAll={() => void runSql(true)}
+              onCancelRun={cancelRunning}
+              onExplain={() => void runExplain()}
+              onAddToQueries={() => triggerSave(false)}
+              onSaveSqlAs={() => void saveSqlAsFile()}
+              onOpenShortcutsSettings={() => openSettings("general")}
+              onOpenHistory={() => {
+                refreshHistory();
+                bottomTab.set("history");
+              }}
+              onOpenSnippets={() => bottomTab.set("snippets")}
+              onAiAction={(kind) => void askAiForEditor(kind)}
+              onOpenAiPanel={() => toggleAiPanel()}
+            />
+          </View>
         </ResizablePanel>
 
         <ResizablePanel minSize={140} class="flex-1 bg-background">
           <QueryBottomPane
             bottomTab={bottomTab()}
-            bottomTabs={bottomTabs()}
             onSelectBottomTab={(id) => {
               bottomTab.set(id);
               if (id === "history") refreshHistory();
@@ -1133,6 +1153,13 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
             }}
             messages={messages()}
             explainResult={explainResult()}
+            lastElapsedMs={lastElapsedMs()}
+            pinnedResult={pinnedResult()}
+            onTogglePinResult={() => pinnedResult.update((v) => !v)}
+            searchOpen={searchOpen()}
+            onToggleSearch={() => searchOpen.update((v) => !v)}
+            onCloseSearch={() => searchOpen.set(false)}
+            onExportResult={(fmt) => void exportActiveResult(fmt)}
             history={sqlHistory()}
             onClearHistory={() => {
               nativeApi.clearHistory();

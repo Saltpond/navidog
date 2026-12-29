@@ -1,13 +1,10 @@
 import { effect, Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import {
-  Badge,
   Button,
   DataGrid,
   ErrorBanner,
-  IconButton,
   ModalDialog,
-  Separator,
   type DatasetMutationSummary,
 } from "../../components";
 import {
@@ -16,6 +13,25 @@ import {
   type QueryResultSet,
 } from "../../lib/native";
 import { getConnectionById } from "../../stores/connections";
+import { QueryResultSearchBar } from "./QueryResultSearchBar";
+import {
+  matchesResultSearch,
+  replaceResultSearchValue,
+  type ResultSearchMode,
+} from "./querySqlHelpers";
+
+export interface QueryResultEditBridge {
+  canEdit: boolean;
+  rowCount: number;
+  pendingChangeCount: number;
+  selectedRowCount: number;
+  applying: boolean;
+  addNewRow: () => void;
+  deleteSelectedRows: () => void;
+  applyChanges: () => void;
+  discardChanges: () => void;
+  openSqlPreview: () => void;
+}
 
 export interface QueryResultEditorProps {
   result: QueryResultSet;
@@ -23,12 +39,17 @@ export interface QueryResultEditorProps {
   database: string | null;
   schema: string | null;
   dialect: Dialect;
+  searchOpen: boolean;
+  onCloseSearch: () => void;
   onApplied: (statement: string) => Promise<void>;
+  onEditBridgeChange?: (bridge: QueryResultEditBridge) => void;
 }
+
+const MAX_SEARCH_SCAN_ROWS = 5000;
 
 /**
  * Editable DataGrid for single-table SELECT query results backed directly by the
- * in-process Rust `GridDataset` (transactional staged edits, SQL preview, apply/discard).
+ * in-process Rust `GridDataset` (transactional staged edits, inline search/replace, SQL preview).
  */
 export function QueryResultEditor(props: QueryResultEditorProps) {
   const datasetRev = signal(1);
@@ -39,6 +60,16 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
   const errorMsg = signal<string | null>(null);
   const previewOpen = signal(false);
   const previewSqlLines = signal<string[]>([]);
+
+  // Inline result search / replace state
+  const searchColumn = signal("__any__");
+  const searchMode = signal<ResultSearchMode>("contains");
+  const searchQuery = signal("");
+  const searchMatchCase = signal(false);
+  const replaceText = signal("");
+  const activeMatchIdx = signal(0);
+  const focusCell = signal<{ row: number; col: number; seq: number } | null>(null);
+  let focusSeq = 0;
 
   // Sync local summary signals from the native Rust dataset (preserving staged edits across tab switches)
   effect(() => {
@@ -62,6 +93,8 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
     }
     selectedRows.set([]);
     errorMsg.set(null);
+    searchColumn.set("__any__");
+    activeMatchIdx.set(0);
   });
 
   const editableTable = () => props.result.editableTable ?? null;
@@ -71,6 +104,94 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
     effectiveSchema() ?? (props.dialect === "postgres" ? null : props.database) ?? null;
   const canEdit = () =>
     Boolean(editableTable() && props.connectionId && props.result.datasetId != null);
+
+  const searchMatches = (): Array<{ row: number; col: number }> => {
+    if (!props.searchOpen) return [];
+    const q = searchQuery();
+    const dsId = props.result.datasetId;
+    if (!q || dsId == null) return [];
+    void datasetRev();
+    const cols = props.result.columns;
+    const total = Math.min(rowCount(), MAX_SEARCH_SCAN_ROWS);
+    const targetColName = searchColumn();
+    const mode = searchMode();
+    const matchCase = searchMatchCase();
+    const colIndices: number[] = [];
+    for (let c = 0; c < cols.length; c++) {
+      if (targetColName === "__any__" || cols[c]?.name === targetColName) {
+        colIndices.push(c);
+      }
+    }
+    if (colIndices.length === 0) return [];
+    const found: Array<{ row: number; col: number }> = [];
+    for (let r = 0; r < total; r++) {
+      const snap = nativeApi.getDatasetRowSnapshot(dsId, r);
+      if (!snap || snap.deleted) continue;
+      for (const c of colIndices) {
+        const cellText = snap.texts[c] ?? "";
+        if (matchesResultSearch(cellText, q, mode, matchCase)) {
+          found.push({ row: r, col: c });
+        }
+      }
+    }
+    return found;
+  };
+
+  const jumpToMatch = (index: number) => {
+    const list = searchMatches();
+    if (list.length === 0) {
+      activeMatchIdx.set(0);
+      return;
+    }
+    const wrapped = ((index % list.length) + list.length) % list.length;
+    activeMatchIdx.set(wrapped);
+    const hit = list[wrapped]!;
+    focusCell.set({ row: hit.row, col: hit.col, seq: ++focusSeq });
+  };
+
+  const replaceCurrentMatch = () => {
+    const dsId = props.result.datasetId;
+    if (!canEdit() || dsId == null) return;
+    const list = searchMatches();
+    if (list.length === 0) return;
+    const idx = Math.min(activeMatchIdx(), list.length - 1);
+    const hit = list[idx]!;
+    const detail = nativeApi.getDatasetCellDetail(dsId, hit.row, hit.col);
+    if (!detail) return;
+    const nextVal = replaceResultSearchValue(
+      detail.text,
+      searchQuery(),
+      replaceText(),
+      searchMode(),
+      searchMatchCase(),
+    );
+    if (nextVal !== detail.text) {
+      applyMutationStats(nativeApi.setDatasetCellInput(dsId, hit.row, hit.col, nextVal));
+    }
+  };
+
+  const replaceAllMatches = () => {
+    const dsId = props.result.datasetId;
+    if (!canEdit() || dsId == null) return;
+    const list = searchMatches();
+    if (list.length === 0) return;
+    let latest: DatasetMutationSummary | null = null;
+    for (const hit of list) {
+      const detail = nativeApi.getDatasetCellDetail(dsId, hit.row, hit.col);
+      if (!detail) continue;
+      const nextVal = replaceResultSearchValue(
+        detail.text,
+        searchQuery(),
+        replaceText(),
+        searchMode(),
+        searchMatchCase(),
+      );
+      if (nextVal !== detail.text) {
+        latest = nativeApi.setDatasetCellInput(dsId, hit.row, hit.col, nextVal);
+      }
+    }
+    if (latest) applyMutationStats(latest);
+  };
 
   const applyMutationStats = (stats: DatasetMutationSummary) => {
     datasetRev.set(stats.rev);
@@ -150,8 +271,59 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
     }
   };
 
+  effect(() => {
+    props.onEditBridgeChange?.({
+      canEdit: canEdit(),
+      rowCount: rowCount(),
+      pendingChangeCount: pendingChangeCount(),
+      selectedRowCount: selectedRows().length,
+      applying: applying(),
+      addNewRow,
+      deleteSelectedRows,
+      applyChanges: () => void applyChanges(),
+      discardChanges,
+      openSqlPreview,
+    });
+  });
+
   return (
     <View class="flex-1 bg-background">
+      <If when={props.searchOpen}>
+        <QueryResultSearchBar
+          columns={props.result.columns}
+          selectedColumn={searchColumn()}
+          onChangeColumn={(col) => {
+            searchColumn.set(col);
+            activeMatchIdx.set(0);
+          }}
+          mode={searchMode()}
+          onChangeMode={(mode) => {
+            searchMode.set(mode);
+            activeMatchIdx.set(0);
+          }}
+          query={searchQuery()}
+          onChangeQuery={(val) => {
+            searchQuery.set(val);
+            activeMatchIdx.set(0);
+          }}
+          matchCase={searchMatchCase()}
+          onToggleMatchCase={() => {
+            searchMatchCase.update((v) => !v);
+            activeMatchIdx.set(0);
+          }}
+          replaceText={replaceText()}
+          onChangeReplaceText={(val) => replaceText.set(val)}
+          matchCount={searchMatches().length}
+          activeMatchIndex={Math.min(activeMatchIdx(), Math.max(0, searchMatches().length - 1))}
+          canReplace={canEdit() && !applying()}
+          onPrevMatch={() => jumpToMatch(activeMatchIdx() - 1)}
+          onNextMatch={() => jumpToMatch(activeMatchIdx() + 1)}
+          onReplaceCurrent={replaceCurrentMatch}
+          onReplaceAll={replaceAllMatches}
+          onDone={props.onCloseSearch}
+        />
+      </If>
+
       <If when={errorMsg()}>
         {(err) => (
           <ErrorBanner
@@ -179,68 +351,8 @@ export function QueryResultEditor(props: QueryResultEditorProps) {
         onInsertRow={canEdit() ? addNewRow : undefined}
         onDuplicateRow={canEdit() ? duplicateRowAt : undefined}
         onDeleteRows={canEdit() ? deleteRowsByIndex : undefined}
+        focusCell={focusCell()}
       />
-
-      <If when={canEdit()}>
-        <View class="h-10 flex-row items-center justify-between gap-2 border-t border-hairline bg-surface-subtle/90 px-2.5">
-          <View class="flex-row items-center gap-0.5">
-            <IconButton
-              icon="plus"
-              size="xs"
-              accessibilityLabel={t("grid.add_row")}
-              tooltip={t("grid.add_row")}
-              onPress={addNewRow}
-            />
-            <IconButton
-              icon="trash"
-              size="xs"
-              disabled={selectedRows().length === 0}
-              accessibilityLabel={t("grid.delete_rows")}
-              tooltip={t("grid.delete_rows")}
-              onPress={deleteSelectedRows}
-            />
-            <Separator vertical class="mx-1 h-3.5" />
-            <IconButton
-              icon="check"
-              size="xs"
-              disabled={pendingChangeCount() === 0 || applying()}
-              accessibilityLabel={t("grid.apply_changes")}
-              tooltip={t("grid.apply_changes")}
-              onPress={() => void applyChanges()}
-            />
-            <IconButton
-              icon="x"
-              size="xs"
-              disabled={pendingChangeCount() === 0 || applying()}
-              accessibilityLabel={t("grid.discard_changes")}
-              tooltip={t("grid.discard_changes")}
-              onPress={discardChanges}
-            />
-            <If when={pendingChangeCount() > 0}>
-              <Button
-                size="xs"
-                variant="ghost"
-                label={`${t("common.preview_sql")} (${pendingChangeCount()})`}
-                onPress={openSqlPreview}
-              />
-            </If>
-          </View>
-
-          <View class="flex-row items-center gap-2">
-            <Badge
-              label={
-                effectiveSchema()
-                  ? `${effectiveSchema()}.${editableTable()}`
-                  : editableTable()!
-              }
-              tone="neutral"
-            />
-            <Text class="font-mono text-[11px] text-muted-foreground">
-              {rowCount()} rows · {props.result.elapsedMs} ms
-            </Text>
-          </View>
-        </View>
-      </If>
 
       <ModalDialog
         open={previewOpen()}

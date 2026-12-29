@@ -30,9 +30,11 @@ export {
   DropdownMenu,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownSubmenu,
   type AppMenuItemProps,
   type ContextMenuProps,
   type DropdownMenuProps,
+  type DropdownSubmenuProps,
 } from "./Menu";
 export {
   AppTooltip,
