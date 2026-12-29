@@ -1,4 +1,6 @@
 import { expect, open, test } from "nsh/test";
+import { join } from "path";
+import process from "process";
 import {
   applyLayoutChange,
   applyScrollEnd,
@@ -89,6 +91,11 @@ import { buildDbRailItemLabel } from "./src/features/tableplus/navigator/TablePl
 
 function assert(cond: unknown, msg: string): void {
   if (!cond) throw new Error(`Assertion failed: ${msg}`);
+}
+
+/** Native temp path for SQLite fixtures. Windows has no `/tmp`, and Git Bash may point TMPDIR there. */
+function tempSqlitePath(fileName: string): string {
+  return join(process.cacheDir ?? process.dataDir ?? ".nsh", fileName);
 }
 
 /** Opens App.tsx and enters the main workspace window from the startup Connection Manager. */
@@ -1781,7 +1788,7 @@ test("TitleBar Safe Mode lock popover opens and switches Safe Mode on an active 
 
 test("Structure grid supports 11 columns, arrow-key navigation, dirty highlighting, Cmd+Z undo, and DDL/Triggers popovers", async () => {
   const { unlink } = await import("fs/promises");
-  const dbPath = `/tmp/navidog-struct-test-${Date.now()}.sqlite`;
+  const dbPath = tempSqlitePath(`navidog-struct-test-${Date.now()}.sqlite`);
   const connId = `test-struct-${Date.now()}`;
 
   nativeApi.saveConnection({
@@ -1893,7 +1900,7 @@ test("restores live workspace across in-process reload instead of opening Connec
   const { RELOAD_TOKEN_STORAGE_KEY } = await import("./src/stores/reloadState");
   const { unlink } = await import("fs/promises");
   const connId = `reload-sqlite-${Date.now()}`;
-  const dbPath = `/tmp/navidog-${connId}.db`;
+  const dbPath = tempSqlitePath(`navidog-${connId}.db`);
   const reloadToken = `tok-${Date.now()}`;
 
   nativeApi.saveConnection({
@@ -2103,7 +2110,7 @@ test("TablePlus SQL query helpers handle cursor location, row limit injection, b
 
 test("single-clicking sidebar tables opens a replaceable italic preview tab until pinned by double-click", async () => {
   const { unlink } = await import("fs/promises");
-  const dbPath = `/tmp/navidog-preview-tabs-${Date.now()}.sqlite`;
+  const dbPath = tempSqlitePath(`navidog-preview-tabs-${Date.now()}.sqlite`);
   const connId = `preview-tabs-${Date.now()}`;
   nativeApi.saveConnection({
     id: connId,
@@ -2196,7 +2203,7 @@ test("single-clicking sidebar tables opens a replaceable italic preview tab unti
 
 test("TitleBar status pill shows marquee sweep on refresh and clears after settling", async () => {
   const { unlink } = await import("fs/promises");
-  const dbPath = `/tmp/navidog-sweep-test-${Date.now()}.sqlite`;
+  const dbPath = tempSqlitePath(`navidog-sweep-test-${Date.now()}.sqlite`);
   const connId = `test-sweep-${Date.now()}`;
 
   nativeApi.saveConnection({
@@ -2259,7 +2266,7 @@ test("TitleBar status pill shows marquee sweep on refresh and clears after settl
 
 test("Reconnect reloads sidebar tables and preserves open tabs without manual refresh", async () => {
   const { unlink } = await import("fs/promises");
-  const dbPath = `/tmp/navidog-reconnect-test-${Date.now()}.sqlite`;
+  const dbPath = tempSqlitePath(`navidog-reconnect-test-${Date.now()}.sqlite`);
   const connId = `test-reconnect-${Date.now()}`;
   const tabIdFor = (table: string) => `table:${connId}:main::${table}`;
 
@@ -2343,7 +2350,7 @@ test("Reconnect reloads sidebar tables and preserves open tabs without manual re
 
 test("switches between TablePlus and Navicat styles live in Settings without disconnecting", async () => {
   const { unlink } = await import("fs/promises");
-  const dbPath = `/tmp/navidog-uistyle-test-${Date.now()}.sqlite`;
+  const dbPath = tempSqlitePath(`navidog-uistyle-test-${Date.now()}.sqlite`);
   const connId = `test-uistyle-${Date.now()}`;
   const tabId = `table:${connId}:main::items`;
 
