@@ -20,12 +20,12 @@ import {
   nativeApi,
 } from "../lib/native";
 import type { IconName } from "../components";
-import { quickOpenEntries, type QuickObjectEntry } from "../features/command-palette/CommandPalettes";
-import { OBJECT_CATEGORIES } from "../features/navigator/navigatorTypes";
+import { quickOpenEntries, type QuickObjectEntry } from "../features/shared/command-palette/CommandPalettes";
+import { OBJECT_CATEGORIES } from "../features/shared/navigator/navigatorTypes";
 import {
   getDefaultQuerySql,
   popClosedQueryTab,
-} from "../features/query/queryDraftStore";
+} from "../features/shared/query/queryDraftStore";
 import {
   closeConnectionManager,
   closeConnectionDialog,

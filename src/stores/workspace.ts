@@ -2,11 +2,11 @@ import { signal, Storage, type Point } from "nsh";
 import type { DockAreaLayout, DockNode, DockRegion } from "nsh/base";
 import { Window, isAvailable as desktopAvailable } from "nsh/desktop";
 import { t } from "nsh/i18n";
-import { hydrateTableFilters } from "../features/table-viewer/filterStore";
+import { hydrateTableFilters } from "../features/shared/table-viewer/filterStore";
 import {
   hydrateDefaultQuerySqls,
   pushClosedQueryTab,
-} from "../features/query/queryDraftStore";
+} from "../features/shared/query/queryDraftStore";
 import { animatePanelLayout } from "../theme/motion";
 
 /** Brings an already-open secondary window to the front and focuses it. */

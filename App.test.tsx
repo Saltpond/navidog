@@ -13,14 +13,14 @@ import {
   renderTypeText,
   tagNewColumn,
   toggleUnsignedModifier,
-} from "./src/features/designer/columnTypes";
+} from "./src/features/shared/designer/columnTypes";
 import { groupAssistantSegments } from "./src/lib/aiSegments";
 import { nativeApi } from "./src/lib/native";
 import { createSqlHighlighter, tokenizeSqlSpans } from "./src/lib/sqlHighlight";
 import {
   completeRedisCommand,
   syntaxHintForInput,
-} from "./src/features/redis/redisCommands";
+} from "./src/features/shared/redis/redisCommands";
 import {
   buildKeyPrefixTree,
   buildScanMatchPattern,
@@ -32,7 +32,7 @@ import {
   matchRedisGlob,
   parseRedisDbIndex,
   type RedisKeyTreeMeta,
-} from "./src/features/redis/redisUtils";
+} from "./src/features/shared/redis/redisUtils";
 import {
   createFilterRow,
   decodeColumnOption,
@@ -49,7 +49,7 @@ import {
   TABLEPLUS_OPERATORS,
   validateFilterRow,
   validateFilterRows,
-} from "./src/features/table-viewer/filterModel";
+} from "./src/features/shared/table-viewer/filterModel";
 import {
   buildTableFilterKey,
   deserializeFilterRows,
@@ -60,13 +60,13 @@ import {
   saveTableFilter,
   serializeFilterRows,
   TABLE_FILTER_STORAGE_KEY,
-} from "./src/features/table-viewer/filterStore";
+} from "./src/features/shared/table-viewer/filterStore";
 import {
   buildDrawerHexDump,
   bytesToHexDump,
   tryPrettyJson,
   utf8Encode,
-} from "./src/features/table-viewer/cellDrawerFormat";
+} from "./src/features/shared/table-viewer/cellDrawerFormat";
 import {
   applyQueryRowLimit,
   beautifySql,
@@ -75,7 +75,7 @@ import {
   matchesResultSearch,
   replaceResultSearchValue,
   uglifySql,
-} from "./src/features/query/querySqlHelpers";
+} from "./src/features/shared/query/querySqlHelpers";
 import {
   flushDefaultQuerySqlsPersist,
   getDefaultQuerySql,
@@ -84,8 +84,8 @@ import {
   pushClosedQueryTab,
   resetQueryDraftStoreForTest,
   saveDefaultQuerySql,
-} from "./src/features/query/queryDraftStore";
-import { buildDbRailItemLabel } from "./src/features/navigator/NavigatorTree";
+} from "./src/features/shared/query/queryDraftStore";
+import { buildDbRailItemLabel } from "./src/features/tableplus/navigator/TablePlusNavigatorTree";
 
 function assert(cond: unknown, msg: string): void {
   if (!cond) throw new Error(`Assertion failed: ${msg}`);
@@ -1379,7 +1379,7 @@ test("exposes debug logging toggle, log folder button, and CLI installer control
     `expected non-empty CLI installDir, got ${JSON.stringify(cliStatus)}`,
   );
 
-  const { buildSafePathCommand, parentDirectory } = await import("./src/features/settings/McpCliSection");
+  const { buildSafePathCommand, parentDirectory } = await import("./src/features/shared/settings/McpCliSection");
   assert(parentDirectory("/navidog") === "/", `expected root slash, got ${parentDirectory("/navidog")}`);
   assert(
     parentDirectory("C:\\navidog.exe") === "C:\\",

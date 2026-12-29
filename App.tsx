@@ -1,13 +1,13 @@
 import { cleanup, mount, platform } from "nsh";
 import { Application, Window, isAvailable as desktopAvailable } from "nsh/desktop";
-import { AppShell } from "./src/features/shell/AppShell";
-import { ConnectionManagerWindow } from "./src/features/connections/ConnectionManagerWindow";
+import { AppShell } from "./src/features/tableplus/shell/TablePlusAppShell";
+import { ConnectionManagerWindow } from "./src/features/tableplus/connections/ConnectionManagerWindow";
 import {
   ConnectionDialog,
   MasterUnlockDialog,
   PasswordPromptDialog,
-} from "./src/features/connections/ConnectionDialog";
-import { SettingsDialog } from "./src/features/settings/SettingsDialog";
+} from "./src/features/shared/connections/ConnectionDialog";
+import { SettingsDialog } from "./src/features/shared/settings/SettingsDialog";
 import {
   closeConnectionManager,
   connectionManagerOpen,

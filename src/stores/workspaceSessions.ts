@@ -2,7 +2,7 @@ import { batch, signal, type Signal } from "nsh";
 import type { DockAreaLayout, DockNode } from "nsh/base";
 import { Window, isAvailable as desktopAvailable } from "nsh/desktop";
 import { animatePanelLayout } from "../theme/motion";
-import { pushClosedQueryTab } from "../features/query/queryDraftStore";
+import { pushClosedQueryTab } from "../features/shared/query/queryDraftStore";
 import {
   activeTabId as globalActiveTabId,
   createDefaultDockLayout,

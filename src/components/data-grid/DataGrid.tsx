@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, effect, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, effect, signal, Text, View, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import {
   DataGridOps,
@@ -43,6 +43,25 @@ export interface DatasetMutationSummary {
   pendingChanges: number;
 }
 
+export interface DataGridToolbarSlotContext {
+  rowCount: number;
+  columnCount: number;
+  columns: ResultColumn[];
+  selection: DataTableSelection | null;
+  singleSelectedRow: number | null;
+  rowDetailActive: boolean;
+  editingCell: { row: number; col: number } | null;
+  editable: boolean;
+  canInspect: boolean;
+  canPaste: boolean;
+  onSetNull: (row: number, col: number) => void;
+  onCancelEdit: () => void;
+  onInspect: (row: number, col: number) => void;
+  onOpenRowDetails: (row: number) => void;
+  onPaste: () => void;
+  onCopy: (format: CopyFormat) => void;
+}
+
 export interface DataGridProps {
   /** In-process Rust `GridDataset` handle ID (zero-copy cell reads and native inline editing). */
   datasetId: number | null;
@@ -73,6 +92,8 @@ export interface DataGridProps {
   onHiddenColumnsChange?: (next: Set<string>) => void;
   /** Optional imperative cell focus trigger (e.g. from query result search). */
   focusCell?: { row: number; col: number; seq: number } | null;
+  /** Optional toolbar rendered above the grid (used by Navicat style). */
+  renderToolbar?: (ctx: DataGridToolbarSlotContext) => JSX.Element;
   class?: string;
 }
 
@@ -112,6 +133,7 @@ export function DataGrid(props: DataGridProps) {
   let tableRef: DataTableRef | undefined;
   const selection = signal<DataTableSelection | null>(null);
   const multiRows = signal<number[]>([]);
+  const editingCell = signal<{ row: number; col: number } | null>(null);
 
   // Column presentation state: comment header line, freeze, hide, custom order
   const showComment = signal(true);
@@ -497,6 +519,24 @@ export function DataGrid(props: DataGridProps) {
 
   return (
     <View class={`flex-1 bg-background ${props.class ?? ""}`}>
+      {props.renderToolbar?.({
+        rowCount: props.rowCount,
+        columnCount: displayColumns().length,
+        columns: modelColumns().map((d) => d.col),
+        selection: selection(),
+        singleSelectedRow: singleSelectedRowIndex(),
+        rowDetailActive: rowDetailLinked(),
+        editingCell: editingCell(),
+        editable: Boolean(props.editable),
+        canInspect: Boolean(props.onInspectCell),
+        canPaste: Boolean(props.editable && props.datasetId != null),
+        onSetNull: (r, c) => tableRef?.setCellNull(r, c),
+        onCancelEdit: () => tableRef?.cancelEdit(),
+        onInspect: (r, c) => props.onInspectCell?.(r, origColIndex(c)),
+        onOpenRowDetails: openRowDetailsForRow,
+        onPaste: () => void pasteMatrixFromClipboard(),
+        onCopy: copySelection,
+      })}
       <DataTable
         ref={(r) => {
           tableRef = r;
@@ -627,6 +667,9 @@ export function DataGrid(props: DataGridProps) {
               </If>
             </View>
           );
+        }}
+        onEditingChange={({ cell }) => {
+          editingCell.set(cell ? { row: cell.row, col: cell.column } : null);
         }}
         onCellEditCommit={({ edit }) => {
           props.onDatasetMutated?.({
