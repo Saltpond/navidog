@@ -112,6 +112,7 @@ function DataRowDetails(props: { ctx: DataRowDetailsContext; query: string }) {
             >
               <TextInput
                 size="xs"
+                glass
                 monospace
                 readonly={!props.ctx.editable}
                 value={displayVal()}
@@ -156,6 +157,7 @@ function StructureColumnDetails(props: { ctx: StructureColumnDetailsContext; que
         <DetailField label="ordinal_position">
           <TextInput
             size="xs"
+            glass
             monospace
             readonly
             value={String(props.ctx.columnIndex + 1)}
@@ -169,6 +171,7 @@ function StructureColumnDetails(props: { ctx: StructureColumnDetailsContext; que
         <DetailField label="column_name" dirty={fieldDirty(diff().name)}>
           <TextInput
             size="xs"
+            glass
             monospace
             readonly={props.ctx.readOnly}
             value={col().name}
@@ -183,6 +186,7 @@ function StructureColumnDetails(props: { ctx: StructureColumnDetailsContext; que
         <DetailField label="data_type" dirty={fieldDirty(diff().dataType)}>
           <TextInput
             size="xs"
+            glass
             monospace
             readonly={props.ctx.readOnly}
             value={col().dataType}
@@ -200,6 +204,7 @@ function StructureColumnDetails(props: { ctx: StructureColumnDetailsContext; que
         <DetailField label="character_set" dirty={fieldDirty(diff().characterSet)}>
           <TextInput
             size="xs"
+            glass
             monospace
             readonly={props.ctx.readOnly}
             value={col().characterSet ?? ""}
@@ -215,6 +220,7 @@ function StructureColumnDetails(props: { ctx: StructureColumnDetailsContext; que
         <DetailField label="collation" dirty={fieldDirty(diff().collation)}>
           <TextInput
             size="xs"
+            glass
             monospace
             readonly={props.ctx.readOnly}
             value={col().collation ?? ""}
@@ -230,6 +236,7 @@ function StructureColumnDetails(props: { ctx: StructureColumnDetailsContext; que
         <DetailField label="is_nullable" dirty={fieldDirty(diff().nullable)}>
           <Select
             size="xs"
+            glass
             disabled={props.ctx.readOnly || col().primaryKey}
             accessibilityLabel="is_nullable"
             value={col().nullable ? "YES" : "NO"}
@@ -247,6 +254,7 @@ function StructureColumnDetails(props: { ctx: StructureColumnDetailsContext; que
         <DetailField label="primary_key" dirty={fieldDirty(diff().primaryKey)}>
           <Select
             size="xs"
+            glass
             disabled={props.ctx.readOnly}
             accessibilityLabel="primary_key"
             value={col().primaryKey ? "YES" : "NO"}
@@ -270,6 +278,7 @@ function StructureColumnDetails(props: { ctx: StructureColumnDetailsContext; que
         <DetailField label="is_unique" dirty={fieldDirty(diff().isUnique)}>
           <Select
             size="xs"
+            glass
             disabled={props.ctx.readOnly}
             accessibilityLabel="is_unique"
             value={props.ctx.isUnique ? "YES" : "NO"}
@@ -287,6 +296,7 @@ function StructureColumnDetails(props: { ctx: StructureColumnDetailsContext; que
         <DetailField label="column_default" dirty={fieldDirty(diff().defaultValue)}>
           <TextInput
             size="xs"
+            glass
             monospace
             readonly={props.ctx.readOnly}
             value={col().defaultValue ?? ""}
@@ -313,6 +323,7 @@ function StructureColumnDetails(props: { ctx: StructureColumnDetailsContext; que
         <DetailField label="extra" dirty={fieldDirty(diff().extra)}>
           <TextInput
             size="xs"
+            glass
             monospace
             readonly={props.ctx.readOnly}
             value={extraText()}
@@ -334,6 +345,7 @@ function StructureColumnDetails(props: { ctx: StructureColumnDetailsContext; que
         <DetailField label="foreign_key" dirty={fieldDirty(diff().foreignKey)}>
           <TextInput
             size="xs"
+            glass
             monospace
             readonly
             value={props.ctx.fkLabel || ""}
@@ -348,6 +360,7 @@ function StructureColumnDetails(props: { ctx: StructureColumnDetailsContext; que
         <DetailField label="comment" dirty={fieldDirty(diff().comment)}>
           <TextInput
             size="xs"
+            glass
             readonly={props.ctx.readOnly}
             value={col().comment ?? ""}
             placeholder="EMPTY"
@@ -380,6 +393,7 @@ function IndexItemDetails(props: { ctx: IndexItemDetailsContext; query: string }
         <DetailField label="index_name" dirty={fieldDirty(diff().name)}>
           <TextInput
             size="xs"
+            glass
             monospace
             readonly={locked()}
             value={ix().name}
@@ -394,6 +408,7 @@ function IndexItemDetails(props: { ctx: IndexItemDetailsContext; query: string }
         <DetailField label="index_algorithm" dirty={fieldDirty(diff().method)}>
           <TextInput
             size="xs"
+            glass
             monospace
             readonly={locked()}
             value={ix().method ?? "BTREE"}
@@ -408,6 +423,7 @@ function IndexItemDetails(props: { ctx: IndexItemDetailsContext; query: string }
         <DetailField label="is_unique" dirty={fieldDirty(diff().unique)}>
           <Select
             size="xs"
+            glass
             disabled={locked()}
             accessibilityLabel="is_unique"
             value={ix().unique ? "TRUE" : "FALSE"}
@@ -425,6 +441,7 @@ function IndexItemDetails(props: { ctx: IndexItemDetailsContext; query: string }
         <DetailField label="column_name" dirty={fieldDirty(diff().columns)}>
           <TextInput
             size="xs"
+            glass
             monospace
             readonly={locked()}
             value={ix().columns.join(",")}
@@ -635,6 +652,7 @@ function ObjectDetails(props: { query: string; windowId: string }) {
               <TextInput
                 testID={isEditableComment() ? "details-object-comment-input" : undefined}
                 size="xs"
+                glass
                 monospace={item().label !== "comment"}
                 readonly={!isEditableComment()}
                 value={item().value}
@@ -670,6 +688,7 @@ export function InspectorPanel(props?: { windowId?: string }) {
     <View class="flex-1 bg-transparent" testID="inspector-panel">
       <View class="border-b border-hairline px-2.5 py-2">
         <SearchInput
+          glass
           value={search()}
           onChange={(v: string) => search.set(v)}
           placeholder={t("details.search_fields")}

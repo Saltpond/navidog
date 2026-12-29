@@ -708,11 +708,12 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
 
             <View class="flex-row items-center gap-1.5 px-2 pt-1.5 pb-1">
               <SearchInput
+                glass
                 value={filter()}
                 onChange={(v) => setFilterDebounced(v)}
                 placeholder={searchPlaceholder()}
                 accessibilityLabel={searchPlaceholder()}
-                class="h-[26px] min-w-0 flex-1 border-hairline bg-card/80"
+                class="h-[26px] min-w-0 flex-1"
               />
             </View>
 
