@@ -382,6 +382,9 @@ connection_manager:
   recent_empty_hint: 打开过的连接会显示在这里，方便下次快速进入。
   new_submenu: 新建
   just_now: 刚刚
+  time_minutes_ago: "%{count} 分钟前"
+  time_hours_ago: "%{count} 小时前"
+  time_days_ago: "%{count} 天前"
   open_connection_title: 打开连接
   open_connection_search: 查找连接…
   open_database_title: 打开数据库

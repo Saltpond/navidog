@@ -662,7 +662,11 @@ export function AppShell(props: AppShellSlots) {
           if (panel.id === INSPECTOR_PANEL_ID) {
             return (
               <View macos={sidebarBackdrop} class={`flex-1 ${sidebarSurface}`}>
-                {props.renderInspector ? props.renderInspector() : <InspectorPanel />}
+                {props.renderInspector ? (
+                  props.renderInspector()
+                ) : (
+                  <InspectorPanel windowId={session.windowId} />
+                )}
               </View>
             );
           }

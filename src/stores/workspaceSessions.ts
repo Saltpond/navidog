@@ -8,13 +8,16 @@ import {
   createDefaultDockLayout,
   dockLayout as globalDockLayout,
   flushQueryDraftForTab,
+  getQueryBridge,
   INSPECTOR_PANEL_ID,
   mainWindowOpen,
   markWindowFocused,
   openMainWindow,
   openWorkspaceTab as globalOpenWorkspaceTab,
   pinWorkspaceTab as globalPinWorkspaceTab,
+  registerExtraSessionWorkspaceBridge,
   requestCloseWorkspaceTab as globalRequestCloseWorkspaceTab,
+  requestGuardedDirtyAction,
   scheduleWorkspacePersist,
   setDockLayoutPersisted,
   tabsById as globalTabsById,
@@ -75,11 +78,85 @@ function createDefaultSnapshot(): DatabaseTabSnapshot {
 }
 
 function captureCurrentSnapshot(session: WorkspaceSession): DatabaseTabSnapshot {
+  const currentTabs = session.tabsById();
+  const nextTabs: Record<string, WorkspaceTab> = {};
+  for (const [id, tab] of Object.entries(currentTabs)) {
+    if (tab.kind === "query") {
+      flushQueryDraftForTab(id);
+      const bridge = getQueryBridge(id);
+      const liveSql = bridge?.getSql();
+      const latest = session.tabsById()[id] ?? tab;
+      nextTabs[id] =
+        liveSql !== undefined && liveSql !== latest.initialSql
+          ? { ...latest, initialSql: liveSql }
+          : { ...latest };
+    } else {
+      nextTabs[id] = { ...tab };
+    }
+  }
   return {
     center: session.dockLayout().center,
-    tabsById: { ...session.tabsById() },
+    tabsById: nextTabs,
     activeTabId: session.activeTabId(),
   };
+}
+
+function recordRecoverableQueries(tabs: Iterable<WorkspaceTab>): void {
+  for (const tab of tabs) {
+    if (tab.kind === "query") {
+      flushQueryDraftForTab(tab.id);
+      const liveSql = getQueryBridge(tab.id)?.getSql() ?? tab.initialSql ?? "";
+      if (!tab.savedQueryName && !tab.isDefaultQuery && liveSql.trim().length > 0) {
+        pushClosedQueryTab({
+          connectionId: tab.connectionId,
+          database: tab.database,
+          schema: tab.schema,
+          sql: liveSql,
+        });
+      }
+    }
+  }
+}
+
+function collectDirtyTabs(tabs: Iterable<WorkspaceTab>): WorkspaceTab[] {
+  const dirty: WorkspaceTab[] = [];
+  for (const tab of tabs) {
+    if (tab.kind === "query") {
+      flushQueryDraftForTab(tab.id);
+    }
+    if (tab.dirty) dirty.push(tab);
+  }
+  return dirty;
+}
+
+function collectAllTabsForDbKey(session: WorkspaceSession, key: string): WorkspaceTab[] {
+  if (session.activeDbKey === key) {
+    return Object.values(session.tabsById());
+  }
+  const snap = session.dbSnapshots.get(key);
+  return snap ? Object.values(snap.tabsById) : [];
+}
+
+function collectAllTabsInSession(session: WorkspaceSession): WorkspaceTab[] {
+  const seen = new Map<string, WorkspaceTab>();
+  for (const tab of Object.values(session.tabsById())) {
+    seen.set(tab.id, tab);
+  }
+  for (const [key, snap] of session.dbSnapshots.entries()) {
+    if (key === session.activeDbKey) continue;
+    for (const tab of Object.values(snap.tabsById)) {
+      if (!seen.has(tab.id)) seen.set(tab.id, tab);
+    }
+  }
+  return Array.from(seen.values());
+}
+
+function isPanelActiveInCenterNode(node: DockNode, panelId: string): boolean {
+  if (node.type === "tabs") {
+    const idx = node.activeIndex ?? 0;
+    return node.panels[idx] === panelId;
+  }
+  return node.children.some((child) => isPanelActiveInCenterNode(child, panelId));
 }
 
 function applySnapshotToSession(session: WorkspaceSession, snap: DatabaseTabSnapshot): void {
@@ -94,6 +171,22 @@ function applySnapshotToSession(session: WorkspaceSession, snap: DatabaseTabSnap
   if (session.isMain) {
     scheduleWorkspacePersist();
   }
+}
+
+function buildSnapshotFromTabs(tabs: WorkspaceTab[]): DatabaseTabSnapshot {
+  const ids = tabs.map((t) => t.id);
+  const tabsMap: Record<string, WorkspaceTab> = {};
+  for (const t of tabs) tabsMap[t.id] = t;
+  return {
+    center: {
+      type: "split",
+      id: 1,
+      axis: "horizontal",
+      children: [{ type: "tabs", id: 2, panels: ids, activeIndex: Math.max(0, ids.length - 1) }],
+    },
+    tabsById: tabsMap,
+    activeTabId: ids[ids.length - 1] ?? null,
+  };
 }
 
 /**
@@ -115,12 +208,48 @@ export function switchActiveDatabaseInSession(
     return;
   }
 
-  // First database opened in this window: adopt any existing tabs unless a snapshot exists.
+  // First database opened in this window: partition any restored tabs by their actual
+  // `(connectionId, database)` scope so tabs belonging to another DB are never adopted into `targetKey`.
   session.activeDbKey = targetKey;
   const existingSnap = session.dbSnapshots.get(targetKey);
   if (existingSnap) {
     applySnapshotToSession(session, existingSnap);
+    return;
   }
+
+  const currentTabs = Object.values(session.tabsById());
+  if (currentTabs.length === 0) return;
+
+  const grouped = new Map<string, WorkspaceTab[]>();
+  const targetTabs: WorkspaceTab[] = [];
+  let hasForeignTabs = false;
+
+  for (const tab of currentTabs) {
+    if (!tab.connectionId || !tab.database) {
+      targetTabs.push(tab);
+      continue;
+    }
+    const key = openedDbKey(tab.connectionId, tab.database);
+    if (key === targetKey) {
+      targetTabs.push(tab);
+    } else {
+      hasForeignTabs = true;
+      const bucket = grouped.get(key) ?? [];
+      bucket.push(tab);
+      grouped.set(key, bucket);
+    }
+  }
+
+  if (!hasForeignTabs) return;
+
+  for (const [scopeKey, scopeTabs] of grouped.entries()) {
+    if (!session.dbSnapshots.has(scopeKey)) {
+      session.dbSnapshots.set(scopeKey, buildSnapshotFromTabs(scopeTabs));
+    }
+  }
+  const targetSnap =
+    targetTabs.length > 0 ? buildSnapshotFromTabs(targetTabs) : createDefaultSnapshot();
+  applySnapshotToSession(session, targetSnap);
 }
 
 export const mainActiveConnectionId = signal<string | null>(null);
@@ -217,6 +346,10 @@ export function closeExtraWorkspaceSession(windowId: string): void {
     mainWindowOpen.set(false);
     return;
   }
+  const closing = extraWorkspaceSessions().find((s) => s.windowId === windowId);
+  if (closing) {
+    recordRecoverableQueries(collectAllTabsInSession(closing));
+  }
   extraWorkspaceSessions.update((list) => list.filter((s) => s.windowId !== windowId));
   if (focusedWorkspaceId() === windowId) {
     const remaining = extraWorkspaceSessions();
@@ -227,13 +360,37 @@ export function closeExtraWorkspaceSession(windowId: string): void {
 }
 
 /**
+ * Guarded close for an extra workspace window: inspects both active tabs and background
+ * database snapshots for unsaved edits before removing the session.
+ */
+export function requestCloseExtraWorkspaceSession(windowId: string): void {
+  if (windowId === "main") {
+    mainWindowOpen.set(false);
+    return;
+  }
+  const session = extraWorkspaceSessions().find((s) => s.windowId === windowId);
+  if (!session) return;
+  const dirtyTabs = collectDirtyTabs(collectAllTabsInSession(session));
+  if (dirtyTabs.length === 0) {
+    closeExtraWorkspaceSession(windowId);
+    return;
+  }
+  if (desktopAvailable) {
+    Window.get(windowId)?.show();
+  }
+  requestGuardedDirtyAction(dirtyTabs, () => {
+    closeExtraWorkspaceSession(windowId);
+  });
+}
+
+/**
  * Allocates a workspace window for launching a connection from the Connection Manager (`Cmd+N`):
  * - Reuses `main` if `main` is closed or has no active connection yet.
  * - Otherwise opens a brand-new independent workspace window.
  */
-export function allocateWorkspaceForConnectionManager(
+export function allocateWorkspaceForConnectionManagerWithMeta(
   allowExtraWindows = desktopAvailable,
-): WorkspaceSession {
+): { session: WorkspaceSession; createdExtra: boolean } {
   const mainHasActive =
     mainWindowOpen() &&
     (mainWorkspaceSession.openedDatabases().length > 0 ||
@@ -241,14 +398,20 @@ export function allocateWorkspaceForConnectionManager(
   if (!mainHasActive) {
     openMainWindow();
     focusedWorkspaceId.set("main");
-    return mainWorkspaceSession;
+    return { session: mainWorkspaceSession, createdExtra: false };
   }
   if (!allowExtraWindows) {
     openMainWindow();
     focusedWorkspaceId.set("main");
-    return mainWorkspaceSession;
+    return { session: mainWorkspaceSession, createdExtra: false };
   }
-  return createExtraWorkspaceSession();
+  return { session: createExtraWorkspaceSession(), createdExtra: true };
+}
+
+export function allocateWorkspaceForConnectionManager(
+  allowExtraWindows = desktopAvailable,
+): WorkspaceSession {
+  return allocateWorkspaceForConnectionManagerWithMeta(allowExtraWindows).session;
 }
 
 export function addOpenedDatabaseToSession(
@@ -331,6 +494,46 @@ export function closeOtherOpenedDatabasesInSession(
   session.openedDatabases.set([kept]);
 }
 
+/** Guarded removal of an opened database from a rail menu: confirms dirty tabs before discarding. */
+export function requestRemoveOpenedDatabaseFromSession(
+  session: WorkspaceSession,
+  key: string,
+): void {
+  const tabs = collectAllTabsForDbKey(session, key);
+  const dirtyTabs = collectDirtyTabs(tabs);
+  const doRemove = () => {
+    recordRecoverableQueries(tabs);
+    removeOpenedDatabaseFromSession(session, key);
+  };
+  if (dirtyTabs.length === 0) {
+    doRemove();
+    return;
+  }
+  requestGuardedDirtyAction(dirtyTabs, doRemove);
+}
+
+/** Guarded close-others from a rail menu: confirms dirty tabs in any closing database before discarding. */
+export function requestCloseOtherOpenedDatabasesInSession(
+  session: WorkspaceSession,
+  keepKey: string,
+): void {
+  const closingTabs: WorkspaceTab[] = [];
+  for (const item of session.openedDatabases()) {
+    if (item.key === keepKey) continue;
+    closingTabs.push(...collectAllTabsForDbKey(session, item.key));
+  }
+  const dirtyTabs = collectDirtyTabs(closingTabs);
+  const doCloseOthers = () => {
+    recordRecoverableQueries(closingTabs);
+    closeOtherOpenedDatabasesInSession(session, keepKey);
+  };
+  if (dirtyTabs.length === 0) {
+    doCloseOthers();
+    return;
+  }
+  requestGuardedDirtyAction(dirtyTabs, doCloseOthers);
+}
+
 /**
  * Detaches an opened database (along with all of its open center tabs) from `sourceSession`
  * into a brand-new independent workspace window.
@@ -338,14 +541,29 @@ export function closeOtherOpenedDatabasesInSession(
 export function moveOpenedDatabaseToNewWindow(
   sourceSession: WorkspaceSession,
   entryKey: string,
+  clearNonTransferableDirty = false,
 ): WorkspaceSession | null {
   const entry = sourceSession.openedDatabases().find((item) => item.key === entryKey);
   if (!entry) return null;
 
   const isActiveInSource = sourceSession.activeDbKey === entryKey;
-  const snap = isActiveInSource
+  const rawSnap = isActiveInSource
     ? captureCurrentSnapshot(sourceSession)
     : (sourceSession.dbSnapshots.get(entryKey) ?? createDefaultSnapshot());
+
+  const snap: DatabaseTabSnapshot = clearNonTransferableDirty
+    ? {
+        ...rawSnap,
+        tabsById: Object.fromEntries(
+          Object.entries(rawSnap.tabsById).map(([id, tab]) => [
+            id,
+            tab.dirty && (tab.kind === "table" || tab.kind === "table-designer")
+              ? { ...tab, dirty: false }
+              : tab,
+          ]),
+        ),
+      }
+    : rawSnap;
 
   const targetSession = createExtraWorkspaceSession();
   targetSession.openedDatabases.set([entry]);
@@ -360,6 +578,27 @@ export function moveOpenedDatabaseToNewWindow(
 
   removeOpenedDatabaseFromSession(sourceSession, entryKey);
   return targetSession;
+}
+
+/**
+ * Guarded move-to-new-window: table data edits live in native datasets and structure edits live
+ * in local designer drafts that cannot transfer via tab metadata alone, so confirm before moving.
+ */
+export function requestMoveOpenedDatabaseToNewWindow(
+  sourceSession: WorkspaceSession,
+  entryKey: string,
+): void {
+  const tabs = collectAllTabsForDbKey(sourceSession, entryKey);
+  const nonTransferableDirty = tabs.filter(
+    (tab) => tab.dirty && (tab.kind === "table" || tab.kind === "table-designer"),
+  );
+  if (nonTransferableDirty.length === 0) {
+    moveOpenedDatabaseToNewWindow(sourceSession, entryKey, false);
+    return;
+  }
+  requestGuardedDirtyAction(nonTransferableDirty, () => {
+    moveOpenedDatabaseToNewWindow(sourceSession, entryKey, true);
+  });
 }
 
 export function removeConnectionFromAllSessions(connectionId: string): void {
@@ -522,26 +761,11 @@ export function openTabInSession(session: WorkspaceSession, tab: WorkspaceTab): 
   session.activeTabId.set(tab.id);
 }
 
-export function closeTabInSession(session: WorkspaceSession, tabId: string): void {
-  if (session.isMain) {
-    globalRequestCloseWorkspaceTab(tabId);
-    return;
-  }
+function forceCloseTabInSession(session: WorkspaceSession, tabId: string): void {
   flushQueryDraftForTab(tabId);
   const closingTab = session.tabsById()[tabId];
-  if (
-    closingTab &&
-    closingTab.kind === "query" &&
-    !closingTab.savedQueryName &&
-    !closingTab.isDefaultQuery &&
-    (closingTab.initialSql ?? "").trim().length > 0
-  ) {
-    pushClosedQueryTab({
-      connectionId: closingTab.connectionId,
-      database: closingTab.database,
-      schema: closingTab.schema,
-      sql: closingTab.initialSql ?? "",
-    });
+  if (closingTab) {
+    recordRecoverableQueries([closingTab]);
   }
   session.tabsById.update((m) => {
     if (!(tabId in m)) return m;
@@ -557,6 +781,22 @@ export function closeTabInSession(session: WorkspaceSession, tabId: string): voi
     const remaining = Object.keys(session.tabsById());
     session.activeTabId.set(remaining[remaining.length - 1] ?? null);
   }
+}
+
+export function closeTabInSession(session: WorkspaceSession, tabId: string): void {
+  if (session.isMain) {
+    globalRequestCloseWorkspaceTab(tabId);
+    return;
+  }
+  flushQueryDraftForTab(tabId);
+  const closingTab = session.tabsById()[tabId];
+  if (closingTab?.dirty) {
+    requestGuardedDirtyAction([closingTab], () => {
+      forceCloseTabInSession(session, tabId);
+    });
+    return;
+  }
+  forceCloseTabInSession(session, tabId);
 }
 
 export function isSidebarOpenInSession(session: WorkspaceSession): boolean {
@@ -617,3 +857,66 @@ export function setActiveTabInSession(session: WorkspaceSession, panelId: string
     scheduleWorkspacePersist();
   }
 }
+
+function patchTabInMap(
+  map: Record<string, WorkspaceTab>,
+  tabId: string,
+  patch: Partial<WorkspaceTab>,
+): { next: Record<string, WorkspaceTab>; found: boolean; changed: boolean } {
+  const existing = map[tabId];
+  if (!existing) return { next: map, found: false, changed: false };
+  const effectivePatch = patch.dirty && existing.preview ? { ...patch, preview: false } : patch;
+  let changed = false;
+  for (const key of Object.keys(effectivePatch) as Array<keyof WorkspaceTab>) {
+    if (existing[key] !== effectivePatch[key]) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return { next: map, found: true, changed: false };
+  return { next: { ...map, [tabId]: { ...existing, ...effectivePatch } }, found: true, changed: true };
+}
+
+registerExtraSessionWorkspaceBridge({
+  updateTab(tabId, patch) {
+    for (const session of extraWorkspaceSessions()) {
+      let matched = false;
+      session.tabsById.update((map) => {
+        const res = patchTabInMap(map, tabId, patch);
+        matched = res.found;
+        return res.changed ? res.next : map;
+      });
+      if (matched) return true;
+      for (const [key, snap] of session.dbSnapshots.entries()) {
+        const res = patchTabInMap(snap.tabsById, tabId, patch);
+        if (res.found) {
+          if (res.changed) {
+            session.dbSnapshots.set(key, { ...snap, tabsById: res.next });
+          }
+          return true;
+        }
+      }
+    }
+    // Also update any matching tab stored in main's background DB snapshots.
+    for (const [key, snap] of mainWorkspaceSession.dbSnapshots.entries()) {
+      const res = patchTabInMap(snap.tabsById, tabId, patch);
+      if (res.found) {
+        if (res.changed) {
+          mainWorkspaceSession.dbSnapshots.set(key, { ...snap, tabsById: res.next });
+        }
+        return true;
+      }
+    }
+    return false;
+  },
+  isTabVisible(tabId) {
+    for (const session of extraWorkspaceSessions()) {
+      if (session.activeTabId() === tabId) return true;
+      if (isPanelActiveInCenterNode(session.dockLayout().center, tabId)) return true;
+    }
+    return false;
+  },
+  getFocusedActiveTabId() {
+    return getFocusedWorkspaceSession().activeTabId();
+  },
+});

@@ -31,7 +31,11 @@ import {
   connectionDialogState,
   markWindowFocused,
 } from "../../stores/workspace";
-import { allocateWorkspaceForConnectionManager } from "../../stores/workspaceSessions";
+import {
+  allocateWorkspaceForConnectionManagerWithMeta,
+  closeExtraWorkspaceSession,
+  getWorkspaceSession,
+} from "../../stores/workspaceSessions";
 import { ConnectionFormTabs, type ConnectionTab } from "./ConnectionFormTabs";
 import { DIALECTS, DialectPickerStep } from "./DialectPickerStep";
 
@@ -203,19 +207,35 @@ export function ConnectionDialog() {
     }
     saving.set(true);
     try {
-      const isEditing = Boolean(connectionDialogState().editId);
+      const dialogState = connectionDialogState();
+      const isEditing = Boolean(dialogState.editId);
+      const targetSessionId = dialogState.targetSessionId ?? null;
       const saved = saveConnectionConfig(cur, dbPassword() || null, sshSecret() || null);
       closeConnectionDialog();
       if (!isEditing && (saved.dialect === "sqlite" || saved.savePassword)) {
-        const session = allocateWorkspaceForConnectionManager();
-        void openConnectionInSession(
-          session,
-          saved.id,
-          dbPassword() || null,
-          sshSecret() || null,
-        ).then((ok) => {
-          if (ok) closeConnectionManager();
-        });
+        if (targetSessionId) {
+          const targetSession = getWorkspaceSession(targetSessionId);
+          void openConnectionInSession(
+            targetSession,
+            saved.id,
+            dbPassword() || null,
+            sshSecret() || null,
+          );
+        } else {
+          const { session, createdExtra } = allocateWorkspaceForConnectionManagerWithMeta();
+          void openConnectionInSession(
+            session,
+            saved.id,
+            dbPassword() || null,
+            sshSecret() || null,
+          ).then((ok) => {
+            if (ok) {
+              closeConnectionManager();
+            } else if (createdExtra) {
+              closeExtraWorkspaceSession(session.windowId);
+            }
+          });
+        }
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

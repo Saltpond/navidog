@@ -22,6 +22,7 @@ import {
   extraWorkspaceSessions,
   mainWorkspaceSession,
   markWorkspaceFocused,
+  requestCloseExtraWorkspaceSession,
 } from "./src/stores/workspaceSessions";
 import {
   bindReloadSnapshotSync,
@@ -142,7 +143,7 @@ function Root() {
             id={session().windowId}
             open
             onOpenChange={({ open }) => {
-              if (!open) closeExtraWorkspaceSession(session().windowId);
+              if (!open) requestCloseExtraWorkspaceSession(session().windowId);
             }}
             onFocusChange={({ focused }) => {
               if (focused) {

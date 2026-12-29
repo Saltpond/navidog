@@ -4,8 +4,6 @@ import { t } from "nsh/i18n";
 import { runUpdateCheck } from "../stores/updater";
 import { getObjectDetailsStagedChanges, getTabStagedChanges } from "../stores/activeChanges";
 import {
-  activeTabId,
-  requestCloseWorkspaceTab,
   commandPaletteOpen,
   commandLoggerOpen,
   cycleWorkspaceTab,
@@ -17,12 +15,11 @@ import {
   quickOpenOpen,
   resetDockLayout,
   toggleAiPanel,
-  toggleInspector,
-  toggleSidebar,
 } from "../stores/workspace";
 import {
   closeTabInSession,
   getFocusedWorkspaceSession,
+  hasAnyOpenWorkspaceWindow,
   toggleInspectorInSession,
   toggleSidebarInSession,
 } from "../stores/workspaceSessions";
@@ -67,15 +64,38 @@ export interface GlobalActionHandlers {
   onApplyFilters?: () => void;
 }
 
-let activeHandlers: GlobalActionHandlers = {};
+export type TabActionHandlers = Omit<GlobalActionHandlers, "onNewQuery">;
+
+let appNewQueryHandler: (() => void) | undefined;
+const tabActionHandlers = new Map<string, TabActionHandlers>();
 
 export function registerGlobalActionHandlers(handlers: GlobalActionHandlers): void {
-  activeHandlers = { ...activeHandlers, ...handlers };
+  if (handlers.onNewQuery) {
+    appNewQueryHandler = handlers.onNewQuery;
+  }
+}
+
+/** Registers keyboard action handlers scoped strictly to `tabId` (never leaking across tabs or windows). */
+export function registerTabActionHandlers(
+  tabId: string,
+  handlers: TabActionHandlers,
+): () => void {
+  tabActionHandlers.set(tabId, handlers);
+  return () => {
+    if (tabActionHandlers.get(tabId) === handlers) {
+      tabActionHandlers.delete(tabId);
+    }
+  };
+}
+
+function getFocusedTabHandlers(): TabActionHandlers | undefined {
+  const id = getFocusedWorkspaceSession().activeTabId();
+  return id ? tabActionHandlers.get(id) : undefined;
 }
 
 /** Command+R: refresh the active table browser, otherwise run the active query. */
 export function triggerActiveRefresh(): void {
-  activeHandlers.onRefresh?.();
+  getFocusedTabHandlers()?.onRefresh?.();
 }
 
 function triggerPrimaryAction(): void {
@@ -83,12 +103,13 @@ function triggerPrimaryAction(): void {
   const id = session.activeTabId();
   const tab = id ? session.tabsById()[id] : undefined;
   if (!tab) return;
+  const handlers = tabActionHandlers.get(tab.id);
   if (tab.kind === "table" || tab.kind === "table-designer") {
-    activeHandlers.onRefresh?.();
+    handlers?.onRefresh?.();
     return;
   }
   if (tab.kind === "query") {
-    activeHandlers.onRunQuery?.();
+    handlers?.onRunQuery?.();
   }
 }
 
@@ -98,19 +119,22 @@ function triggerSecondaryRunOrApply(): void {
   const id = session.activeTabId();
   const tab = id ? session.tabsById()[id] : undefined;
   if (!tab) return;
+  const handlers = tabActionHandlers.get(tab.id);
   if (tab.kind === "table") {
-    activeHandlers.onApplyFilters?.();
+    handlers?.onApplyFilters?.();
     return;
   }
   if (tab.kind === "query") {
-    activeHandlers.onRunQuery?.();
+    handlers?.onRunQuery?.();
   }
 }
 
 export function triggerNewQuery(): void {
-  openMainWindow();
-  if (activeHandlers.onNewQuery) {
-    activeHandlers.onNewQuery();
+  if (!hasAnyOpenWorkspaceWindow()) {
+    openMainWindow();
+  }
+  if (appNewQueryHandler) {
+    appNewQueryHandler();
     return;
   }
   const id = `query-${Date.now()}`;
@@ -125,34 +149,40 @@ export function triggerNewQuery(): void {
 }
 
 function triggerSaveOrApply(): void {
-  const objStaged = getObjectDetailsStagedChanges();
+  const session = getFocusedWorkspaceSession();
+  const objStaged = getObjectDetailsStagedChanges(session.windowId);
   if (objStaged && objStaged.count > 0) {
     void objStaged.commit();
     return;
   }
-  if (activeHandlers.onSaveOrApply) {
-    activeHandlers.onSaveOrApply();
+  const tabId = session.activeTabId();
+  const handlers = tabId ? tabActionHandlers.get(tabId) : undefined;
+  if (handlers?.onSaveOrApply) {
+    handlers.onSaveOrApply();
     return;
   }
-  const staged = getTabStagedChanges(activeTabId());
+  const staged = getTabStagedChanges(tabId, session.windowId);
   if (staged && staged.count > 0) {
     void staged.commit();
   }
 }
 
 function triggerUndo(): void {
-  const objStaged = getObjectDetailsStagedChanges();
+  const session = getFocusedWorkspaceSession();
+  const objStaged = getObjectDetailsStagedChanges(session.windowId);
   if (objStaged && objStaged.count > 0) {
     if (objStaged.undo) objStaged.undo();
     else objStaged.discard();
     return;
   }
-  const staged = getTabStagedChanges(activeTabId());
+  const tabId = session.activeTabId();
+  const staged = getTabStagedChanges(tabId, session.windowId);
   if (staged?.undo && staged.count > 0) {
     staged.undo();
     return;
   }
-  activeHandlers.onUndo?.();
+  const handlers = tabId ? tabActionHandlers.get(tabId) : undefined;
+  handlers?.onUndo?.();
 }
 
 /** Binds global window shortcuts and returns a cleanup callback. */
@@ -177,7 +207,7 @@ export function bindGlobalShortcuts(): () => void {
       [SHORTCUTS.prevTab]: () => cycleWorkspaceTab(-1),
       [SHORTCUTS.nextTab]: () => cycleWorkspaceTab(1),
       [SHORTCUTS.runQueryAlt]: () => triggerSecondaryRunOrApply(),
-      [SHORTCUTS.runAll]: () => activeHandlers.onRunAll?.(),
+      [SHORTCUTS.runAll]: () => getFocusedTabHandlers()?.onRunAll?.(),
     },
     { when: "always" },
   );
@@ -267,8 +297,9 @@ export function bindDesktopMenu(): void {
             label: t("menu.close_tab"),
             shortcut: SHORTCUTS.closeTab,
             onSelect: () => {
-              const cur = activeTabId();
-              if (cur) requestCloseWorkspaceTab(cur);
+              const s = getFocusedWorkspaceSession();
+              const cur = s.activeTabId();
+              if (cur) closeTabInSession(s, cur);
             },
           },
         ],
@@ -291,12 +322,12 @@ export function bindDesktopMenu(): void {
           {
             label: t("menu.toggle_sidebar"),
             shortcut: SHORTCUTS.toggleSidebar,
-            onSelect: () => toggleSidebar(),
+            onSelect: () => toggleSidebarInSession(getFocusedWorkspaceSession()),
           },
           {
             label: t("menu.toggle_inspector"),
             shortcut: SHORTCUTS.toggleInspector,
-            onSelect: () => toggleInspector(),
+            onSelect: () => toggleInspectorInSession(getFocusedWorkspaceSession()),
           },
           {
             label: t("command.cmd_toggle_ai"),
@@ -338,7 +369,7 @@ export function bindDesktopMenu(): void {
           {
             label: t("menu.run_all"),
             shortcut: SHORTCUTS.runAll,
-            onSelect: () => activeHandlers.onRunAll?.(),
+            onSelect: () => getFocusedTabHandlers()?.onRunAll?.(),
           },
         ],
       },

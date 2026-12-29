@@ -20,7 +20,7 @@ import {
   type Dialect,
   type QueryResultSet,
 } from "../../lib/native";
-import { registerGlobalActionHandlers, SHORTCUTS } from "../../lib/shortcuts";
+import { registerTabActionHandlers, SHORTCUTS } from "../../lib/shortcuts";
 import {
   activeConnectionId,
   activeDatabase,
@@ -921,20 +921,19 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     }
   }
 
-  // Register global keyboard handlers (Cmd+R / Cmd+Shift+R / Cmd+S) when this query tab is active
-  effect(() => {
-    if (getFocusedWorkspaceSession().activeTabId() !== props.tab.id) return;
-    registerGlobalActionHandlers({
+  // Register global keyboard handlers (Cmd+R / Cmd+Shift+R / Cmd+S) scoped strictly to this query tab
+  effect(() =>
+    registerTabActionHandlers(props.tab.id, {
       onRunQuery: () => void runSql(settings().queryDefaultRunMode === "all"),
       onRunAll: () => void runSql(true),
       onSaveOrApply: () => triggerSave(false),
-    });
-  });
+    }),
+  );
 
   // Editor-focused TablePlus query shortcuts (Cmd+Enter, Cmd+Shift+Enter, Cmd+I, Cmd+Shift+I, Cmd+Shift+S)
   const editorFocused = signal(false);
   effect(() => {
-    if (activeTabId() !== props.tab.id || !editorFocused()) return;
+    if (getFocusedWorkspaceSession().activeTabId() !== props.tab.id || !editorFocused()) return;
     const unbind = keymap.bind(
       {
         [SHORTCUTS.runQueryAlt]: () => {

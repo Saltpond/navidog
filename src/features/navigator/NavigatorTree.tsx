@@ -53,12 +53,12 @@ import {
 } from "../../stores/connections";
 import { openConnectionManager } from "../../stores/workspace";
 import {
-  closeOtherOpenedDatabasesInSession,
   mainWorkspaceSession,
-  moveOpenedDatabaseToNewWindow,
   openedDbKey,
   openTabInSession,
-  removeOpenedDatabaseFromSession,
+  requestCloseOtherOpenedDatabasesInSession,
+  requestMoveOpenedDatabaseToNewWindow,
+  requestRemoveOpenedDatabaseFromSession,
   switchActiveDatabaseInSession,
   type WorkspaceSession,
 } from "../../stores/workspaceSessions";
@@ -297,18 +297,18 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
       [
         {
           label: t("connection_manager.close_connection"),
-          onSelect: () => removeOpenedDatabaseFromSession(session, entryKey),
+          onSelect: () => requestRemoveOpenedDatabaseFromSession(session, entryKey),
         },
         {
           label: t("connection_manager.close_other_connections"),
           disabled: !hasOthers,
-          onSelect: () => closeOtherOpenedDatabasesInSession(session, entryKey),
+          onSelect: () => requestCloseOtherOpenedDatabasesInSession(session, entryKey),
         },
         desktopAvailable
           ? {
               label: t("connection_manager.move_db_to_new_window"),
               onSelect: () => {
-                moveOpenedDatabaseToNewWindow(session, entryKey);
+                requestMoveOpenedDatabaseToNewWindow(session, entryKey);
               },
             }
           : null,

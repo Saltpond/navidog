@@ -234,19 +234,42 @@ export const settingsRequestNonce = signal(0);
 export const commandPaletteOpen = signal(false);
 export const quickOpenOpen = signal(false);
 export const commandLoggerOpen = signal(false);
-export const connectionDialogState = signal<{ open: boolean; editId?: string | null }>({
+export const connectionDialogState = signal<{
+  open: boolean;
+  editId?: string | null;
+  /** Originating workspace window ID when launched from a workspace's Open Connection picker. */
+  targetSessionId?: string | null;
+}>({
   open: false,
   editId: null,
+  targetSessionId: null,
 });
 
 /** Tabs a close command will drop once the user discards unsaved edits. */
 export interface PendingTabClose {
   ids: string[];
+  /** Optional display titles for tabs living in extra workspaces or background DB snapshots. */
+  titles?: Record<string, string>;
   /** Panel to focus after the close, when the command asked for one. */
   focusId?: string;
+  /** Optional custom confirm callback for extra-session tabs, windows, rail DB closes, or moves. */
+  onConfirm?: () => void;
 }
 
 export const pendingTabClose = signal<PendingTabClose | null>(null);
+
+export interface ExtraSessionWorkspaceBridge {
+  updateTab: (tabId: string, patch: Partial<WorkspaceTab>) => boolean;
+  isTabVisible: (tabId: string) => boolean;
+  getFocusedActiveTabId: () => string | null;
+}
+
+let extraSessionBridge: ExtraSessionWorkspaceBridge | null = null;
+
+/** Registered once by `workspaceSessions.ts` to avoid circular imports while keeping tab helpers multi-window aware. */
+export function registerExtraSessionWorkspaceBridge(bridge: ExtraSessionWorkspaceBridge): void {
+  extraSessionBridge = bridge;
+}
 
 /** Tabs closed by `closeWorkspaceTab` during this turn. Nested dock echoes must not prompt. */
 let forcedTabCloses: Set<string> | null = null;
@@ -619,11 +642,12 @@ export function isTabDetached(tabId: string): boolean {
   return detachedWindows().some((w) => w.tabId === tabId);
 }
 
-/** Returns true if `tabId` is currently visible in any split tab group, detached window, or active. */
+/** Returns true if `tabId` is currently visible in any split tab group, extra workspace, detached window, or active. */
 export function isWorkspaceTabVisible(tabId: string): boolean {
   if (activeTabId() === tabId) return true;
   if (isTabDetached(tabId)) return true;
-  return isPanelActiveInNode(dockLayout().center, tabId);
+  if (isPanelActiveInNode(dockLayout().center, tabId)) return true;
+  return extraSessionBridge?.isTabVisible(tabId) ?? false;
 }
 
 /** Promotes an unpinned preview tab to a fixed tab. */
@@ -806,12 +830,14 @@ export function reattachWorkspaceTab(tabId: string): boolean {
   return true;
 }
 
-/** Updates fields of an existing workspace tab (no-op if unchanged, preventing reactive churn). */
+/** Updates fields of an existing workspace tab across main or extra workspace sessions (no-op guarded). */
 export function updateWorkspaceTab(tabId: string, patch: Partial<WorkspaceTab>): void {
+  let foundInMain = false;
   let changed = false;
   tabsById.update((map) => {
     const existing = map[tabId];
     if (!existing) return map;
+    foundInMain = true;
     const effectivePatch = patch.dirty && existing.preview ? { ...patch, preview: false } : patch;
     for (const key of Object.keys(effectivePatch) as Array<keyof WorkspaceTab>) {
       if (existing[key] !== effectivePatch[key]) {
@@ -822,7 +848,11 @@ export function updateWorkspaceTab(tabId: string, patch: Partial<WorkspaceTab>):
     if (!changed) return map;
     return { ...map, [tabId]: { ...existing, ...effectivePatch } };
   });
-  if (changed) scheduleWorkspacePersist();
+  if (foundInMain) {
+    if (changed) scheduleWorkspacePersist();
+    return;
+  }
+  extraSessionBridge?.updateTab(tabId, patch);
 }
 
 function isTabCloseForced(tabId: string): boolean {
@@ -927,10 +957,38 @@ export function requestCloseWorkspaceTab(tabId: string): void {
   promptOrClose([tabId]);
 }
 
+/**
+ * Runs `onProceed` immediately when `dirtyTabs` is empty; otherwise opens the
+ * shared unsaved-changes confirmation dialog and runs `onProceed` only if confirmed.
+ */
+export function requestGuardedDirtyAction(
+  dirtyTabs: WorkspaceTab[],
+  onProceed: () => void,
+): void {
+  if (dirtyTabs.length === 0) {
+    onProceed();
+    return;
+  }
+  const ids: string[] = [];
+  const titles: Record<string, string> = {};
+  for (const tab of dirtyTabs) {
+    if (!ids.includes(tab.id)) {
+      ids.push(tab.id);
+      titles[tab.id] = tab.title;
+    }
+  }
+  openMainWindow();
+  pendingTabClose.set({ ids, titles, onConfirm: onProceed });
+}
+
 export function confirmPendingTabClose(): void {
   const pending = pendingTabClose();
   if (!pending) return;
   pendingTabClose.set(null);
+  if (pending.onConfirm) {
+    pending.onConfirm();
+    return;
+  }
   for (const id of pending.ids) closeWorkspaceTab(id);
   if (pending.focusId) focusWorkspacePanel(pending.focusId);
 }
@@ -1244,24 +1302,32 @@ export function flushAllQueryDrafts(): void {
   }
 }
 
+export function getQueryBridge(tabId: string): ActiveQueryBridge | null {
+  return queryBridges.get(tabId) ?? null;
+}
+
 export function getActiveQueryBridge(): ActiveQueryBridge | null {
-  const curId = activeTabId();
+  const curId = extraSessionBridge?.getFocusedActiveTabId() ?? activeTabId();
   if (curId && queryBridges.has(curId)) {
     return queryBridges.get(curId)!;
   }
   return null;
 }
 
-export function openNewConnectionDialog(): void {
-  connectionDialogState.set({ open: true, editId: null });
+export function openNewConnectionDialog(targetSessionId?: string | null): void {
+  connectionDialogState.set({
+    open: true,
+    editId: null,
+    targetSessionId: targetSessionId ?? null,
+  });
   raiseOpenWindow("connection-editor");
 }
 
 export function openEditConnectionDialog(id: string): void {
-  connectionDialogState.set({ open: true, editId: id });
+  connectionDialogState.set({ open: true, editId: id, targetSessionId: null });
   raiseOpenWindow("connection-editor");
 }
 
 export function closeConnectionDialog(): void {
-  connectionDialogState.set({ open: false, editId: null });
+  connectionDialogState.set({ open: false, editId: null, targetSessionId: null });
 }

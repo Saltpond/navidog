@@ -40,7 +40,8 @@ import {
 } from "./workspace";
 import {
   addOpenedDatabaseToSession,
-  allocateWorkspaceForConnectionManager,
+  allocateWorkspaceForConnectionManagerWithMeta,
+  closeExtraWorkspaceSession,
   extraWorkspaceSessions,
   getFocusedWorkspaceSession,
   mainActiveConnectionId,
@@ -97,6 +98,10 @@ export interface PasswordPromptState {
   needsSshSecret: boolean;
   error?: string | null;
   parentWindowId?: string;
+  /** Preserves whether the originating caller wants to mutate the main session's active connection. */
+  updateActive?: boolean;
+  /** Continuation invoked after interactive authentication succeeds (e.g. finish opening in originating session). */
+  onConnected?: () => Promise<void> | void;
 }
 
 export const groups = signal<ConnectionGroup[]>([]);
@@ -635,7 +640,7 @@ export async function connectToConnection(
   id: string,
   dbPassword?: string | null,
   sshSecret?: string | null,
-  options?: { updateActive?: boolean },
+  options?: { updateActive?: boolean; onAfterAuth?: () => Promise<void> | void },
 ): Promise<boolean> {
   const cfg = getConnectionById(id);
   if (!cfg) return false;
@@ -653,7 +658,11 @@ export async function connectToConnection(
       error: null,
       parentWindowId: resolveActiveParentWindowId(),
       onUnlocked: () => {
-        void connectToConnection(id, undefined, undefined, options);
+        if (options?.onAfterAuth) {
+          void options.onAfterAuth();
+        } else {
+          void connectToConnection(id, undefined, undefined, options);
+        }
       },
     });
     return false;
@@ -672,6 +681,8 @@ export async function connectToConnection(
       needsSshSecret: cfg.ssh.enabled && !cfg.ssh.saveSecret,
       error: null,
       parentWindowId: resolveActiveParentWindowId(),
+      updateActive: options?.updateActive,
+      onConnected: options?.onAfterAuth,
     });
     return false;
   }
@@ -687,7 +698,8 @@ export async function connectToConnection(
   try {
     const status = await nativeApi.connect(id, dbPassword ?? null, sshSecret ?? null);
     connectedStatus.update((m) => ({ ...m, [id]: status }));
-    if (options?.updateActive !== false) {
+    const shouldUpdateActive = options?.updateActive !== false;
+    if (shouldUpdateActive) {
       setActiveConnectionId(id);
     }
     recordRecentConnection(id);
@@ -703,13 +715,17 @@ export async function connectToConnection(
         Boolean(session.activeConnectionId() === id && session.activeDatabase()) ||
         session.openedDatabases().some((entry) => entry.connectionId === id),
     );
-    if (hasSessionScope) {
+    if (!shouldUpdateActive || hasSessionScope) {
       await refreshDatabases(id, { preserveSelection: true });
-      await refreshActiveSessionScopesForConnection(id);
+      if (hasSessionScope) {
+        await refreshActiveSessionScopesForConnection(id);
+      }
     } else {
-      await refreshDatabases(id);
+      await refreshDatabases(id, { selectDefault: true });
     }
-    selectConnectionInspector(cfg);
+    if (shouldUpdateActive) {
+      selectConnectionInspector(cfg);
+    }
     refreshSqlHistory();
     return true;
   } catch (err) {
@@ -868,6 +884,9 @@ export function disconnectConnection(id: string): void {
   dropConnectionCaches(id);
 }
 
+/** Per-session monotonic token so stale `openDatabaseInSession` awaits cannot overwrite newer selections. */
+const openDbSessionSeq = new Map<string, number>();
+
 /**
  * Opens a database inside a specific workspace session: appends it to that
  * window's opened-database list, switches active scope, and loads objects/queries.
@@ -878,6 +897,10 @@ export async function openDatabaseInSession(
   database: string,
   schema?: string | null,
 ): Promise<void> {
+  const reqSeq = (openDbSessionSeq.get(session.windowId) ?? 0) + 1;
+  openDbSessionSeq.set(session.windowId, reqSeq);
+  const isCurrent = () => openDbSessionSeq.get(session.windowId) === reqSeq;
+
   const cfg = getConnectionById(connectionId);
   switchActiveDatabaseInSession(session, openedDbKey(connectionId, database));
   session.activeConnectionId.set(connectionId);
@@ -890,6 +913,7 @@ export async function openDatabaseInSession(
   }
   if (cfg.dialect === "postgres") {
     await ensureSchemasLoaded(connectionId, database);
+    if (!isCurrent()) return;
     const schemas = schemasByConnDb()[`${connectionId}::${database}`] ?? [];
     const targetSchema =
       schema && schemas.some((s) => s.name === schema)
@@ -900,11 +924,13 @@ export async function openDatabaseInSession(
     session.activeSchema.set(targetSchema);
     addOpenedDatabaseToSession(session, { connectionId, database, schema: targetSchema });
     await ensureObjectsLoaded(connectionId, database, targetSchema);
+    if (!isCurrent()) return;
     refreshSavedQueries(connectionId, database, targetSchema);
   } else {
     session.activeSchema.set(null);
     addOpenedDatabaseToSession(session, { connectionId, database, schema: null });
     await ensureObjectsLoaded(connectionId, database, null);
+    if (!isCurrent()) return;
     refreshSavedQueries(connectionId, database, null);
   }
 }
@@ -926,10 +952,13 @@ export async function openConnectionInSession(
   if (!connectedStatus()[connectionId]) {
     const ok = await connectToConnection(connectionId, dbPassword, sshSecret, {
       updateActive: session.isMain,
+      onAfterAuth: async () => {
+        await openConnectionInSession(session, connectionId);
+      },
     });
     if (!ok) return false;
   } else if (!databasesByConn()[connectionId]?.length) {
-    await refreshDatabases(connectionId);
+    await refreshDatabases(connectionId, { preserveSelection: true });
   }
 
   selectConnectionInspector(cfg);
@@ -961,13 +990,20 @@ export async function connectAndOpenWorkspace(id: string): Promise<boolean> {
   const cfg = getConnectionById(id);
   if (!cfg) return false;
   if (!connectedStatus()[id]) {
-    const ok = await connectToConnection(id, undefined, undefined, { updateActive: false });
+    const ok = await connectToConnection(id, undefined, undefined, {
+      updateActive: false,
+      onAfterAuth: async () => {
+        await connectAndOpenWorkspace(id);
+      },
+    });
     if (!ok) return false;
   }
-  const session = allocateWorkspaceForConnectionManager();
+  const { session, createdExtra } = allocateWorkspaceForConnectionManagerWithMeta();
   const ok = await openConnectionInSession(session, id);
   if (ok) {
     closeConnectionManager();
+  } else if (createdExtra) {
+    closeExtraWorkspaceSession(session.windowId);
   }
   return ok;
 }
@@ -983,13 +1019,17 @@ export async function selectDatabaseForConnection(
 
 export async function refreshDatabases(
   connectionId: string,
-  options?: { preserveSelection?: boolean },
+  options?: { preserveSelection?: boolean; selectDefault?: boolean },
 ): Promise<void> {
   const cfg = getConnectionById(connectionId);
   if (!cfg) return;
   clearLoadedScopesForConnection(connectionId);
   const loadKey = `dbs:${connectionId}`;
   loadingScopes.update((m) => ({ ...m, [loadKey]: true }));
+  const shouldSelectDefault =
+    options?.selectDefault === true &&
+    options?.preserveSelection !== true &&
+    activeConnectionId() === connectionId;
   try {
     if (cfg.dialect === "redis") {
       const redisDbs = await nativeApi.redisListDbs(connectionId);
@@ -1003,7 +1043,7 @@ export async function refreshDatabases(
           sizeBytes: null,
         })),
       }));
-      if (options?.preserveSelection) return;
+      if (!shouldSelectDefault) return;
       const preferredIdx = cfg.redis?.db ?? 0;
       const defaultDb =
         redisDbs.find((d) => d.index === preferredIdx)?.name ?? redisDbs[0]?.name ?? "db0";
@@ -1013,7 +1053,7 @@ export async function refreshDatabases(
     }
     const dbs = await nativeApi.listDatabases(connectionId);
     databasesByConn.update((m) => ({ ...m, [connectionId]: dbs }));
-    if (options?.preserveSelection) return;
+    if (!shouldSelectDefault) return;
     const defaultDb =
       cfg.database ||
       (cfg.dialect === "sqlite" ? "main" : dbs[0]?.name ?? null);
@@ -1492,28 +1532,31 @@ export function openQueryTabForConnection(
   initialSql?: string,
   schema?: string | null,
 ): void {
-  const cid = connectionId || activeConnectionId() || connections()[0]?.id || "";
+  const session = getFocusedWorkspaceSession();
+  const sessionConnId = session.activeConnectionId();
+  const cid = connectionId || sessionConnId || connections()[0]?.id || "";
   const conn = getConnectionById(cid);
-  const sameActiveConn = cid !== "" && cid === activeConnectionId();
+  const sameActiveConn = cid !== "" && cid === sessionConnId;
   if (conn?.dialect === "redis") {
     const rawDb =
-      database ?? (sameActiveConn ? activeDatabase() : null) ?? String(conn.redis?.db ?? 0);
+      database ??
+      (sameActiveConn ? session.activeDatabase() : null) ??
+      String(conn.redis?.db ?? 0);
     const parsedDb = Number.parseInt(String(rawDb).replace(/^db/i, ""), 10);
     openRedisConsoleTab(cid, Number.isFinite(parsedDb) && parsedDb >= 0 ? parsedDb : 0, initialSql);
     return;
   }
   const db =
     database ??
-    (sameActiveConn ? activeDatabase() : null) ??
+    (sameActiveConn ? session.activeDatabase() : null) ??
     conn?.database ??
     (conn?.dialect === "sqlite" ? "main" : undefined);
   // Only PostgreSQL has an independent schema namespace; never inherit a stale
   // PostgreSQL schema (e.g. "public") into SQLite/MySQL/MariaDB query tabs.
   const sc =
     conn?.dialect === "postgres"
-      ? (schema ?? (sameActiveConn ? activeSchema() : null) ?? undefined)
+      ? (schema ?? (sameActiveConn ? session.activeSchema() : null) ?? undefined)
       : undefined;
-  const session = getFocusedWorkspaceSession();
   const hasOpenDefaultForScope = Object.values(session.tabsById()).some(
     (tab) =>
       tab.kind === "query" &&

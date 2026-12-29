@@ -382,6 +382,9 @@ connection_manager:
   recent_empty_hint: Connections you open will appear here for quick access.
   new_submenu: New
   just_now: Just now
+  time_minutes_ago: "%{count}m"
+  time_hours_ago: "%{count}h"
+  time_days_ago: "%{count}d"
   open_connection_title: Open Connection
   open_connection_search: Search for connection…
   open_database_title: Open Database

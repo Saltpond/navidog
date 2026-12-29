@@ -434,7 +434,7 @@ function IndexItemDetails(props: { ctx: IndexItemDetailsContext; query: string }
 }
 
 /** Image 5: Selected Navigator object (table/view/connection) overview fields. */
-function ObjectDetails(props: { query: string }) {
+function ObjectDetails(props: { query: string; windowId: string }) {
   const target = () => inspectorTarget();
   const conn = () => getConnectionById(target()?.connectionId);
   const status = () =>
@@ -543,25 +543,28 @@ function ObjectDetails(props: { query: string }) {
     const cur = target();
     const c = conn();
     if (!cur || !c || !commentDirty()) {
-      setObjectDetailsStagedChanges(null);
+      setObjectDetailsStagedChanges(null, props.windowId);
       return;
     }
     const stmts = buildCommentStatements();
-    setObjectDetailsStagedChanges({
-      tabId: `object-details:${targetKey()}`,
-      connectionId: c.id,
-      database: cur.database ?? c.database ?? null,
-      count: stmts.length,
-      applying: savingComment(),
-      getPreviewSql: buildCommentStatements,
-      discard: discardComment,
-      undo: discardComment,
-      commit: commitComment,
-    });
+    setObjectDetailsStagedChanges(
+      {
+        tabId: `object-details:${props.windowId}:${targetKey()}`,
+        connectionId: c.id,
+        database: cur.database ?? c.database ?? null,
+        count: stmts.length,
+        applying: savingComment(),
+        getPreviewSql: buildCommentStatements,
+        discard: discardComment,
+        undo: discardComment,
+        commit: commitComment,
+      },
+      props.windowId,
+    );
   });
 
   cleanup(() => {
-    setObjectDetailsStagedChanges(null);
+    setObjectDetailsStagedChanges(null, props.windowId);
   });
 
   const rows = () => {
@@ -637,7 +640,8 @@ function ObjectDetails(props: { query: string }) {
  * - Index item selected -> editable index properties (Image 4)
  * - Sidebar table/object selected -> table overview fields (Image 5)
  */
-export function InspectorPanel() {
+export function InspectorPanel(props?: { windowId?: string }) {
+  const windowId = props?.windowId ?? "main";
   const search = signal("");
   const ctx = () => detailsContext();
   const hasAnyTarget = () => Boolean(ctx() || inspectorTarget());
@@ -678,7 +682,7 @@ export function InspectorPanel() {
             <IndexItemDetails ctx={ctx() as IndexItemDetailsContext} query={search()} />
           </If>
           <If when={!ctx()}>
-            <ObjectDetails query={search()} />
+            <ObjectDetails query={search()} windowId={windowId} />
           </If>
         </Scroll>
       </If>

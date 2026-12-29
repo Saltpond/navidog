@@ -24,7 +24,7 @@ import {
   type TableDraft,
   type TableMetadata,
 } from "../../lib/native";
-import { registerGlobalActionHandlers } from "../../lib/shortcuts";
+import { registerTabActionHandlers } from "../../lib/shortcuts";
 import { clearTabStagedChanges, setTabStagedChanges } from "../../stores/activeChanges";
 import { activeConnectionId, connectedStatus, connections } from "../../stores/connections";
 import { clearDetailsContextForTab, setDetailsContext } from "../../stores/detailsContext";
@@ -728,11 +728,10 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
     filterRows.update((list) => list.map((row) => ({ ...row, enabled })));
   };
 
-  // Register Cmd+S / Cmd+Z / Cmd+R / Cmd+Enter when this tab is active
+  // Register Cmd+S / Cmd+Z / Cmd+R / Cmd+Enter scoped strictly to this table tab
   effect(() => {
-    if (getFocusedWorkspaceSession().activeTabId() !== props.tab.id) return;
     const mode = viewMode();
-    registerGlobalActionHandlers({
+    return registerTabActionHandlers(props.tab.id, {
       onSaveOrApply: () => {
         if (mode !== "data" && !isView()) {
           void designerHandle?.apply();
@@ -756,14 +755,19 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
 
   // Table-tab Cmd+F toggles/focuses the TablePlus filter panel without hijacking SQL editors.
   effect(() => {
-    if (activeTabId() !== props.tab.id || !isWorkspaceTabVisible(props.tab.id)) return;
+    if (
+      getFocusedWorkspaceSession().activeTabId() !== props.tab.id ||
+      !isWorkspaceTabVisible(props.tab.id)
+    ) {
+      return;
+    }
     return keymap.bind("mod+f", () => toggleFilterBar(), { when: "always", overFocused: true });
   });
 
   // TablePlus filter panel keyboard navigation & row shortcuts while the panel is open.
   effect(() => {
     if (
-      activeTabId() !== props.tab.id ||
+      getFocusedWorkspaceSession().activeTabId() !== props.tab.id ||
       !isWorkspaceTabVisible(props.tab.id) ||
       !filterOpen()
     ) {

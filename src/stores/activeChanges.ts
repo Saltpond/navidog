@@ -17,8 +17,8 @@ export interface ActiveStagedChanges {
 }
 
 const registry = signal<Record<string, ActiveStagedChanges>>({});
-/** Optional staged changes owned by the right-hand Object Details panel (e.g. table comment edits). */
-const objectDetailsStaged = signal<ActiveStagedChanges | null>(null);
+/** Optional staged changes owned by each workspace window's right-hand Object Details panel. */
+const objectDetailsStagedByWindow = signal<Record<string, ActiveStagedChanges>>({});
 
 /** Registers or updates a tab's staged changes controller. */
 export function setTabStagedChanges(entry: ActiveStagedChanges): void {
@@ -35,18 +35,32 @@ export function clearTabStagedChanges(tabId: string): void {
   });
 }
 
-/** Registers or clears staged changes for the Object Details panel (table comment edit). */
-export function setObjectDetailsStagedChanges(entry: ActiveStagedChanges | null): void {
-  objectDetailsStaged.set(entry);
+/** Registers or clears staged changes for a workspace window's Object Details panel. */
+export function setObjectDetailsStagedChanges(
+  entry: ActiveStagedChanges | null,
+  windowId = "main",
+): void {
+  objectDetailsStagedByWindow.update((prev) => {
+    if (!entry) {
+      if (!(windowId in prev)) return prev;
+      const next = { ...prev };
+      delete next[windowId];
+      return next;
+    }
+    return { ...prev, [windowId]: entry };
+  });
 }
 
-export function getObjectDetailsStagedChanges(): ActiveStagedChanges | null {
-  return objectDetailsStaged();
+export function getObjectDetailsStagedChanges(windowId = "main"): ActiveStagedChanges | null {
+  return objectDetailsStagedByWindow()[windowId] ?? null;
 }
 
-/** Reads the staged changes controller for a given active tab ID. */
-export function getTabStagedChanges(tabId: string | null | undefined): ActiveStagedChanges | null {
-  const objStaged = objectDetailsStaged();
+/** Reads the staged changes controller for a given active tab ID within its workspace window. */
+export function getTabStagedChanges(
+  tabId: string | null | undefined,
+  windowId = "main",
+): ActiveStagedChanges | null {
+  const objStaged = objectDetailsStagedByWindow()[windowId];
   if (objStaged && objStaged.count > 0) {
     return objStaged;
   }

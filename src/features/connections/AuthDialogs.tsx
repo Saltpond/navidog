@@ -61,12 +61,15 @@ export function PasswordPromptDialog() {
       prompt.connectionId,
       pwd(),
       prompt.needsSshSecret ? ssh() : null,
+      { updateActive: prompt.updateActive },
     );
     busy.set(false);
     if (ok) {
       pwd.set("");
       ssh.set("");
-      if (connectionManagerOpen() || prompt.parentWindowId === "connection-manager") {
+      if (prompt.onConnected) {
+        await prompt.onConnected();
+      } else if (connectionManagerOpen() || prompt.parentWindowId === "connection-manager") {
         const session = allocateWorkspaceForConnectionManager();
         await openConnectionInSession(session, prompt.connectionId);
         closeConnectionManager();

@@ -87,11 +87,11 @@ function formatRelativeTime(timestamp: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
   if (diffSec < 60) return t("connection_manager.just_now");
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m`;
+  if (diffMin < 60) return t("connection_manager.time_minutes_ago", { count: diffMin });
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h`;
+  if (diffHr < 24) return t("connection_manager.time_hours_ago", { count: diffHr });
   const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d`;
+  return t("connection_manager.time_days_ago", { count: diffDay });
 }
 
 /**

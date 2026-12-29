@@ -2,7 +2,7 @@ import { effect, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Badge, Button, CodeEditor, ErrorBanner, Icon, IconButton, LoadingIndicator } from "../../components";
 import { nativeApi, type Dialect, type ObjectKind } from "../../lib/native";
-import { registerGlobalActionHandlers } from "../../lib/shortcuts";
+import { registerTabActionHandlers } from "../../lib/shortcuts";
 import { connections, refreshAllObjects } from "../../stores/connections";
 import { updateWorkspaceTab, type WorkspaceTab } from "../../stores/workspace";
 import { getFocusedWorkspaceSession } from "../../stores/workspaceSessions";
@@ -102,12 +102,11 @@ export function ObjectDdlDesigner(props: { tab: WorkspaceTab }) {
     }
   };
 
-  effect(() => {
-    if (getFocusedWorkspaceSession().activeTabId() !== props.tab.id) return;
-    registerGlobalActionHandlers({
+  effect(() =>
+    registerTabActionHandlers(props.tab.id, {
       onSaveOrApply: () => void applyDdl(),
-    });
-  });
+    }),
+  );
 
   return (
     <View class="flex-1 bg-background" testID="object-ddl-designer">

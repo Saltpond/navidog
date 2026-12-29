@@ -19,7 +19,7 @@ import {
   type TableDraft,
   type TableMetadata,
 } from "../../lib/native";
-import { registerGlobalActionHandlers } from "../../lib/shortcuts";
+import { registerTabActionHandlers } from "../../lib/shortcuts";
 import { clearTabStagedChanges, setTabStagedChanges } from "../../stores/activeChanges";
 import { connections, refreshAllObjects } from "../../stores/connections";
 import { guardWriteAction } from "../../stores/safeMode";
@@ -265,17 +265,16 @@ export function TableDesigner(props: TableDesignerProps) {
     successMsg.set(null);
   };
 
-  effect(() => {
-    if (getFocusedWorkspaceSession().activeTabId() !== props.tab.id) return;
-    registerGlobalActionHandlers({
+  effect(() =>
+    registerTabActionHandlers(props.tab.id, {
       onSaveOrApply: () => void applyDraft(),
       onUndo: () => undoDraft(),
       onRefresh: () => {
         const name = beforeMeta()?.name ?? props.tab.objectName;
         if (name) void loadExisting(name);
       },
-    });
-  });
+    }),
+  );
 
   const updateColumn = (idx: number, patch: Partial<ColumnDraft>) => {
     mutateDraft((d) => {

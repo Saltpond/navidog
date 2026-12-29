@@ -11,9 +11,10 @@ import {
 export function UnsavedTabCloseDialog() {
   const pending = () => pendingTabClose();
   const singleTitle = () => {
-    const ids = pending()?.ids;
+    const p = pending();
+    const ids = p?.ids;
     if (!ids || ids.length !== 1) return undefined;
-    return tabsById()[ids[0]]?.title;
+    return p?.titles?.[ids[0]] ?? tabsById()[ids[0]]?.title;
   };
 
   return (

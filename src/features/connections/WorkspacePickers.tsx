@@ -4,6 +4,7 @@ import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
+  ErrorBanner,
   Icon,
   ModalDialog,
   SearchInput,
@@ -14,6 +15,7 @@ import type { ConnectionConfig, Dialect } from "../../lib/native";
 import {
   connectedStatus,
   connectingIds,
+  connectionErrorById,
   connections,
   databasesByConn,
   getConnectionById,
@@ -50,6 +52,7 @@ export function OpenConnectionPickerModal(props: { session: WorkspaceSession }) 
   const { value: query, debounced: debouncedQuery, set: setQuery } = createDebouncedSearch(60);
   const selectedId = signal<string | null>(null);
   const busy = signal(false);
+  const pickerError = signal<string | null>(null);
 
   let lastClickId: string | null = null;
   let lastClickAt = 0;
@@ -71,23 +74,46 @@ export function OpenConnectionPickerModal(props: { session: WorkspaceSession }) 
   effect(() => {
     if (!props.session.openConnectionPickerOpen()) return;
     setQuery("");
+    pickerError.set(null);
     const list = connections();
     selectedId.set(list[0]?.id ?? null);
   });
 
+  // Keep selection within filtered results so pressing Enter never opens a hidden connection.
+  effect(() => {
+    if (!props.session.openConnectionPickerOpen()) return;
+    const visible = filtered();
+    const cur = selectedId();
+    if (visible.length === 0) {
+      if (cur !== null) selectedId.set(null);
+      return;
+    }
+    if (!cur || !visible.some((c) => c.id === cur)) {
+      selectedId.set(visible[0].id);
+    }
+  });
+
   const close = () => {
     if (busy()) return;
+    pickerError.set(null);
     props.session.openConnectionPickerOpen.set(false);
   };
 
   const handleOpen = async (id?: string | null) => {
-    const targetId = id ?? selectedId();
+    const visible = filtered();
+    const candidate = id ?? selectedId();
+    const targetId =
+      candidate && visible.some((c) => c.id === candidate) ? candidate : null;
     if (!targetId || busy()) return;
     busy.set(true);
+    pickerError.set(null);
     try {
       const ok = await openConnectionInSession(props.session, targetId);
       if (ok) {
         props.session.openConnectionPickerOpen.set(false);
+      } else {
+        const err = connectionErrorById()[targetId];
+        if (err) pickerError.set(err);
       }
     } finally {
       busy.set(false);
@@ -97,6 +123,7 @@ export function OpenConnectionPickerModal(props: { session: WorkspaceSession }) 
   const handleRowPress = (id: string) => {
     const now = Date.now();
     selectedId.set(id);
+    pickerError.set(null);
     if (lastClickId === id && now - lastClickAt < 380) {
       lastClickId = null;
       lastClickAt = 0;
@@ -124,7 +151,7 @@ export function OpenConnectionPickerModal(props: { session: WorkspaceSession }) 
               class="min-w-[68px]"
               onPress={() => {
                 props.session.openConnectionPickerOpen.set(false);
-                openNewConnectionDialog();
+                openNewConnectionDialog(props.session.windowId);
               }}
             />
             <Button
@@ -149,6 +176,15 @@ export function OpenConnectionPickerModal(props: { session: WorkspaceSession }) 
           placeholder={t("connection_manager.open_connection_search")}
           accessibilityLabel={t("connection_manager.open_connection_search")}
         />
+        <If when={pickerError()}>
+          {(err) => (
+            <ErrorBanner
+              message={err()}
+              variant="inline"
+              onDismiss={() => pickerError.set(null)}
+            />
+          )}
+        </If>
         <Scroll class="h-[280px]" contentClass="gap-1">
           <If
             when={filtered().length > 0}
@@ -246,10 +282,24 @@ export function OpenDatabasePickerModal(props: { session: WorkspaceSession }) {
     setQuery("");
     const cid = props.session.activeConnectionId();
     if (cid && connectedStatus()[cid] && (databasesByConn()[cid]?.length ?? 0) === 0) {
-      void refreshDatabases(cid);
+      void refreshDatabases(cid, { preserveSelection: true });
     }
     const list = allDatabases();
     selectedDb.set(props.session.activeDatabase() ?? list[0]?.name ?? null);
+  });
+
+  // Keep database selection within filtered results so Enter never opens a hidden database.
+  effect(() => {
+    if (!props.session.openDatabasePickerOpen()) return;
+    const visible = filtered();
+    const cur = selectedDb();
+    if (visible.length === 0) {
+      if (cur !== null) selectedDb.set(null);
+      return;
+    }
+    if (!cur || !visible.some((d) => d.name === cur)) {
+      selectedDb.set(visible[0].name);
+    }
   });
 
   const close = () => {
@@ -259,7 +309,10 @@ export function OpenDatabasePickerModal(props: { session: WorkspaceSession }) {
 
   const handleOpen = async (dbName?: string | null) => {
     const cid = props.session.activeConnectionId();
-    const target = dbName ?? selectedDb();
+    const visible = filtered();
+    const candidate = dbName ?? selectedDb();
+    const target =
+      candidate && visible.some((d) => d.name === candidate) ? candidate : null;
     if (!cid || !target || busy()) return;
     busy.set(true);
     try {

@@ -191,7 +191,7 @@ export function TitleBar(props: { session?: WorkspaceSession } = {}) {
     const id = session.activeTabId();
     return id ? session.tabsById()[id] : undefined;
   };
-  const staged = () => getTabStagedChanges(session.activeTabId());
+  const staged = () => getTabStagedChanges(session.activeTabId(), session.windowId);
   const hasStaged = () => Boolean(staged() && staged()!.count > 0);
   const stagedSqlText = () => {
     const cur = staged();
