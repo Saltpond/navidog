@@ -29,7 +29,7 @@ import {
   displayColumnExtra,
   metadataToDraft,
   parseCustomType,
-} from "../designer/columnTypes";
+} from "../../shared/designer/columnTypes";
 
 const DIRTY_INPUT_CLS = "border-warning/60 bg-dirty/80";
 const DIRTY_SELECT_CLS = "rounded-(--radius) bg-dirty/80";

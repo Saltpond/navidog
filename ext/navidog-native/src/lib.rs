@@ -857,6 +857,15 @@ impl NavidogConfig {
     pub fn take_reload_snapshot(token: String) -> Option<String> {
         take_reload_snapshot_inner(&token)
     }
+
+    /// Returns true when an in-process reload snapshot is waiting to be restored,
+    /// allowing the main window to stay open on frame 0 without a close/reopen flash.
+    pub fn has_reload_snapshot() -> bool {
+        reload_snapshot_store()
+            .lock()
+            .ok()
+            .is_some_and(|guard| guard.is_some())
+    }
 }
 
 /// Async multi-dialect database session, metadata, query, mutation, and maintenance API.

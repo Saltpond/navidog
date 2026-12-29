@@ -44,7 +44,6 @@ import {
 import { AiAssistantPanel } from "../../shared/ai/AiAssistantPanel";
 import { CommandPalettes } from "../../shared/command-palette/CommandPalettes";
 import { SafeModeDialog } from "../../shared/connections/SafeModeDialog";
-import { InspectorPanel } from "../../shared/inspector/InspectorPanel";
 import { CreateDbSchemaDialog } from "../../shared/maintenance/MaintenanceView";
 import { closedQueryCount } from "../../shared/query/queryDraftStore";
 import { RedisDatabasesHomeView } from "../../shared/redis/RedisDatabasesHomeView";
@@ -57,6 +56,7 @@ import {
   tabIcon,
 } from "../../shared/shell/shellHelpers";
 import { UnsavedTabCloseDialog } from "../../shared/shell/UnsavedTabCloseDialog";
+import { NavicatInspectorPanel } from "../inspector/NavicatInspectorPanel";
 import { NavicatNavigatorTree } from "../navigator/NavicatNavigatorTree";
 import { ObjectListView } from "../objects/ObjectListView";
 import { NavicatTableViewer } from "../table-viewer/NavicatTableViewer";
@@ -225,7 +225,7 @@ export function NavicatAppShell(props: NavicatAppShellSlots) {
           const inSideDock = isPanelInSideDock(layout, dockTab.panel);
           return (
             <View
-              class={`h-[40px] flex-1 border-b border-hairline ${
+              class={`h-[34px] flex-1 border-b border-hairline ${
                 inSideDock ? (isMac ? "bg-transparent" : "bg-sidebar") : "bg-surface-subtle/80"
               }`}
             />
@@ -245,15 +245,15 @@ export function NavicatAppShell(props: NavicatAppShellSlots) {
             : "bg-surface-subtle/80";
           const pillCls = dockTab.active
             ? inSideDock
-              ? "h-[30px] flex-row items-center gap-1.5 rounded-[7px] border border-border/60 bg-foreground/12 px-2.5"
-              : "h-[30px] flex-row items-center gap-1.5 rounded-[7px] border border-border/80 bg-card px-2.5 shadow-xs"
+              ? "h-[26px] flex-row items-center gap-1.5 rounded-[6px] border border-border/60 bg-foreground/12 px-2"
+              : "h-[26px] flex-row items-center gap-1.5 rounded-[6px] border border-border/80 bg-card px-2 shadow-xs"
             : inSideDock
-              ? "h-[30px] flex-row items-center gap-1.5 rounded-[7px] px-2.5 hover:bg-foreground/10"
-              : "h-[30px] flex-row items-center gap-1.5 rounded-[7px] px-2.5 hover:bg-accent/70";
+              ? "h-[26px] flex-row items-center gap-1.5 rounded-[6px] px-2 hover:bg-foreground/10"
+              : "h-[26px] flex-row items-center gap-1.5 rounded-[6px] px-2 hover:bg-accent/70";
 
           if (dockTab.panel === NAVIGATOR_PANEL_ID) {
             return (
-              <View class={`h-[40px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
+              <View class={`h-[34px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
                 <View testID="dock-tab-navigator" class={pillCls}>
                   <Icon
                     name="database"
@@ -267,7 +267,7 @@ export function NavicatAppShell(props: NavicatAppShellSlots) {
           }
           if (dockTab.panel === INSPECTOR_PANEL_ID) {
             return (
-              <View class={`h-[40px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
+              <View class={`h-[34px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
                 <View testID="dock-tab-inspector" class={pillCls}>
                   <Icon
                     name="info"
@@ -283,7 +283,7 @@ export function NavicatAppShell(props: NavicatAppShellSlots) {
           }
           if (dockTab.panel === AI_PANEL_ID) {
             return (
-              <View class={`h-[40px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
+              <View class={`h-[34px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
                 <View testID="dock-tab-ai" class={pillCls}>
                   <Icon
                     name="sparkles"
@@ -297,7 +297,7 @@ export function NavicatAppShell(props: NavicatAppShellSlots) {
           }
           if (dockTab.panel === OBJECTS_HOME_TAB_ID) {
             return (
-              <View class={`h-[40px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
+              <View class={`h-[34px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
                 <View
                   testID="dock-tab-objects"
                   class={pillCls}
@@ -319,7 +319,7 @@ export function NavicatAppShell(props: NavicatAppShellSlots) {
 
           const tab = () => session.tabsById()[dockTab.panel];
           return (
-            <View class={`h-[40px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
+            <View class={`h-[34px] flex-row items-center border-b border-hairline px-1 ${barBg}`}>
               <View
                 testID={`dock-tab-${dockTab.panel}`}
                 class={pillCls}
@@ -398,7 +398,7 @@ export function NavicatAppShell(props: NavicatAppShellSlots) {
                 {props.renderInspector ? (
                   props.renderInspector()
                 ) : (
-                  <InspectorPanel windowId={session.windowId} />
+                  <NavicatInspectorPanel />
                 )}
               </View>
             );

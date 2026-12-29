@@ -2,6 +2,7 @@ import { signal, Storage, type Point } from "nsh";
 import type { DockAreaLayout, DockNode, DockRegion } from "nsh/base";
 import { Window, isAvailable as desktopAvailable } from "nsh/desktop";
 import { t } from "nsh/i18n";
+import { nativeApi } from "../lib/native";
 import { hydrateTableFilters } from "../features/shared/table-viewer/filterStore";
 import {
   hydrateDefaultQuerySqls,
@@ -24,7 +25,7 @@ export function raiseMainWindow(): void {
   raiseOpenWindow("main");
 }
 
-export const mainWindowOpen = signal<boolean>(!desktopAvailable);
+export const mainWindowOpen = signal<boolean>(!desktopAvailable || nativeApi.hasReloadSnapshot());
 export const connectionManagerOpen = signal<boolean>(false);
 
 /** Opens (if closed) and focuses the main workspace window. */

@@ -24,6 +24,7 @@ import { getTabStagedChanges } from "../../../stores/activeChanges";
 import {
   connectedStatus,
   connectingIds,
+  connectionActivityByConn,
   disconnectConnection,
   getConnectionById,
   loadingScopes,
@@ -170,6 +171,7 @@ export function TitleBar(props: { session?: WorkspaceSession } = {}) {
     const connectionId = session.activeConnectionId();
     if (!connectionId) return false;
     if (connectingIds()[connectionId]) return true;
+    if ((connectionActivityByConn()[connectionId] ?? 0) > 0) return true;
     const scopes = loadingScopes();
     if (scopes[`dbs:${connectionId}`]) return true;
     const schemaPrefix = `schemas:${connectionId}:`;

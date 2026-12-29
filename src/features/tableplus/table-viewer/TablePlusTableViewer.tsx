@@ -26,7 +26,12 @@ import {
 } from "../../../lib/native";
 import { registerTabActionHandlers } from "../../../lib/shortcuts";
 import { clearTabStagedChanges, setTabStagedChanges } from "../../../stores/activeChanges";
-import { activeConnectionId, connectedStatus, connections } from "../../../stores/connections";
+import {
+  activeConnectionId,
+  beginConnectionActivity,
+  connectedStatus,
+  connections,
+} from "../../../stores/connections";
 import { clearDetailsContextForTab, setDetailsContext } from "../../../stores/detailsContext";
 import { guardWriteAction } from "../../../stores/safeMode";
 import { settings } from "../../../stores/settings";
@@ -382,6 +387,7 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
     const reqSeq = ++loadSeq;
     loading.set(true);
     errorMsg.set(null);
+    const finishActivity = beginConnectionActivity(c.id);
     try {
       const targetDb = props.tab.database ?? c.database ?? null;
       const res = await nativeApi.readPage(c.id, {
@@ -425,6 +431,7 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
         errorMsg.set(err instanceof Error ? err.message : String(err));
       }
     } finally {
+      finishActivity();
       if (reqSeq === loadSeq) loading.set(false);
     }
   };

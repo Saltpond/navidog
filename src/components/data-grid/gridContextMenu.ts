@@ -7,6 +7,7 @@ export interface ColumnHeaderMenuParams {
   x: number;
   y: number;
   columnName: string;
+  showType: boolean;
   showComment: boolean;
   frozen: boolean;
   anyFrozen: boolean;
@@ -14,6 +15,7 @@ export interface ColumnHeaderMenuParams {
   atDefaultOrder: boolean;
   onSelectColumn: () => void;
   onCopyFieldName: () => void;
+  onToggleShowType: () => void;
   onToggleShowComment: () => void;
   onHideColumn: () => void;
   onFreezeThrough: () => void;
@@ -28,6 +30,11 @@ export function showColumnHeaderContextMenu(p: ColumnHeaderMenuParams): void {
     [
       { label: t("grid.select_column"), onSelect: p.onSelectColumn },
       { label: t("grid.copy_field_name"), onSelect: p.onCopyFieldName },
+      {
+        label: t("grid.show_type"),
+        checked: p.showType,
+        onSelect: p.onToggleShowType,
+      },
       {
         label: t("grid.show_comment"),
         checked: p.showComment,

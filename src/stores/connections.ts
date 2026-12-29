@@ -112,6 +112,32 @@ export const connectedStatus = signal<Record<string, ConnectionStatusResult>>({}
 export const connectingIds = signal<Record<string, boolean>>({});
 /** Tracks in-flight database / schema / object list fetches for loading indicators. */
 export const loadingScopes = signal<Record<string, boolean>>({});
+/** Reference-counted per-connection active query/table/designer operations driving the top status pill sweep. */
+export const connectionActivityByConn = signal<Record<string, number>>({});
+
+/** Marks an active database operation on `connectionId` and returns an idempotent cleanup callback. */
+export function beginConnectionActivity(connectionId: string | null | undefined): () => void {
+  if (!connectionId) return () => {};
+  connectionActivityByConn.update((prev) => ({
+    ...prev,
+    [connectionId]: (prev[connectionId] ?? 0) + 1,
+  }));
+  let finished = false;
+  return () => {
+    if (finished) return;
+    finished = true;
+    connectionActivityByConn.update((prev) => {
+      const cur = prev[connectionId] ?? 0;
+      if (cur <= 1) {
+        if (!(connectionId in prev)) return prev;
+        const next = { ...prev };
+        delete next[connectionId];
+        return next;
+      }
+      return { ...prev, [connectionId]: cur - 1 };
+    });
+  };
+}
 /** Non-reactive cache of already-loaded object & schema scopes to avoid re-fetching on tree re-expand. */
 const loadedObjectScopes = new Set<string>();
 const loadedSchemaScopes = new Set<string>();

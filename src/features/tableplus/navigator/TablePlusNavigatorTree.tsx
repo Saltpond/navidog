@@ -663,7 +663,7 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
 
           {/* Right main sidebar: Items / Queries / History */}
           <View class="min-w-0 flex-1 bg-transparent">
-            <View class="h-[40px] shrink-0 flex-row items-center gap-1 border-b border-hairline px-2">
+            <View class="h-[34px] shrink-0 flex-row items-center gap-1 border-b border-hairline px-2">
               {(
                 [
                   { id: "items", label: () => t("navigator.tab_items") },
@@ -676,7 +676,7 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
                   <BaseButton
                     testID={`navigator-tab-${seg.id}`}
                     onPress={() => activeTab.set(seg.id)}
-                      class={`h-[30px] flex-1 items-center justify-center rounded-[7px] transition-colors duration-120 ${
+                      class={`h-[26px] flex-1 items-center justify-center rounded-[6px] transition-colors duration-120 ${
                       selectedSeg()
                         ? isMac
                           ? "bg-foreground/10"

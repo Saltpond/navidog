@@ -33,6 +33,7 @@ import {
   databasesByConn,
   formatNewQueryTabTitle,
   getCachedTableColumns,
+  beginConnectionActivity,
   objectsByScope,
   refreshSavedQueries,
   refreshSqlHistory,
@@ -176,7 +177,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
   // Live editor caret coordinates for the TablePlus status readout
   const cursorPos = signal({ line: 1, column: 1, location: 0 });
   let latestSelectedText = "";
-  const isDefaultScratchpad = Boolean(props.tab.isDefaultQuery && !props.tab.savedQueryName);
+  const isDefaultScratchpad = () => Boolean(props.tab.isDefaultQuery && !savedName());
 
   // Debounce persisting full draft SQL into `tabsById` so typing never triggers
   // per-keystroke full-workspace JSON serialization or sibling tab re-renders.
@@ -188,7 +189,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
       sqlPersistTimer = null;
     }
     const cur = sql();
-    if (isDefaultScratchpad) {
+    if (isDefaultScratchpad()) {
       const dbKey = selectedDatabase() || currentConn()?.database || null;
       saveDefaultQuerySql(selectedConnId(), dbKey, cur, true);
     }
@@ -198,7 +199,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     }
   };
   const scheduleDraftSqlPersist = () => {
-    if (isDefaultScratchpad) {
+    if (isDefaultScratchpad()) {
       const dbKey = selectedDatabase() || currentConn()?.database || null;
       saveDefaultQuerySql(selectedConnId(), dbKey, sql());
     }
@@ -432,6 +433,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
     const mayMutateSchema = sqlMayMutateSchema(runDialect, text);
     const myToken = ++cancelToken;
     running.set(true);
+    const finishActivity = beginConnectionActivity(connId);
     try {
       const exec = await nativeApi.executeSql(connId, effectiveSql, runDb);
       if (closed || myToken !== cancelToken) {
@@ -509,6 +511,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
       bottomTab.set("messages");
       refreshHistory();
     } finally {
+      finishActivity();
       if (mayMutateSchema) {
         clearCompletionColumnsForPrefix(`${connId}::`);
         if (!closed) completionRefreshNonce.update((n) => n + 1);
@@ -525,6 +528,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
 
     const myToken = ++cancelToken;
     running.set(true);
+    const finishActivity = beginConnectionActivity(connId);
     try {
       const res = await nativeApi.explainSql(
         connId,
@@ -545,6 +549,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
       pushMessage("error", err instanceof Error ? err.message : String(err));
       bottomTab.set("messages");
     } finally {
+      finishActivity();
       if (myToken === cancelToken) running.set(false);
     }
   };
@@ -671,9 +676,6 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
         database: nextDb || undefined,
         schema: nextSchema || undefined,
       });
-      if (isDefaultScratchpad) {
-        saveDefaultQuerySql(nextCid, nextDb || null, sql());
-      }
     }
   };
 
@@ -688,9 +690,6 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
         database: nextDb || undefined,
         schema: currentDialect() === "postgres" ? (selectedSchema() || undefined) : undefined,
       });
-      if (isDefaultScratchpad) {
-        saveDefaultQuerySql(selectedConnId(), nextDb || null, sql());
-      }
     }
   };
 
@@ -745,6 +744,7 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
         updateWorkspaceTab(props.tab.id, {
           title: saved.name,
           savedQueryName: saved.name,
+          isDefaultQuery: false,
           connectionId: selectedConnId(),
           database: db,
           schema: schemaArg ?? undefined,
@@ -770,7 +770,8 @@ export function QueryWorkbench(props: { tab: WorkspaceTab }) {
 
   const openAddToQueriesDialog = (customSql?: string) => {
     saveDialogSqlOverride.set(customSql !== undefined ? customSql : null);
-    saveDialogKeepTabUnchanged.set(true);
+    // Saving a highlighted selection keeps the current tab unchanged; saving the whole query converts this tab into the saved query.
+    saveDialogKeepTabUnchanged.set(customSql !== undefined);
     saveDialogName.set("");
     saveDialogError.set(null);
     saveDialogOpen.set(true);

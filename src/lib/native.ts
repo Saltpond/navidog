@@ -249,6 +249,13 @@ export const nativeApi = {
   takeReloadSnapshot(token: string): string | null {
     return NavidogConfig.takeReloadSnapshot(token) ?? null;
   },
+  hasReloadSnapshot(): boolean {
+    try {
+      return NavidogConfig.hasReloadSnapshot();
+    } catch {
+      return false;
+    }
+  },
 
   testConnection(
     config: ConnectionConfig,

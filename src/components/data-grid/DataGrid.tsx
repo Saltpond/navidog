@@ -135,7 +135,8 @@ export function DataGrid(props: DataGridProps) {
   const multiRows = signal<number[]>([]);
   const editingCell = signal<{ row: number; col: number } | null>(null);
 
-  // Column presentation state: comment header line, freeze, hide, custom order
+  // Column presentation state: type/comment header lines, freeze, hide, custom order
+  const showType = signal(true);
   const showComment = signal(true);
   const frozenCols = signal<Set<string>>(new Set());
   const localHiddenCols = signal<Set<string>>(new Set());
@@ -514,6 +515,8 @@ export function DataGrid(props: DataGridProps) {
     clearRowDetailForTab(scopeId);
   });
 
+  const hasAnyVisibleType = () =>
+    showType() && displayColumns().some((entry) => Boolean(entry.col.dataType?.trim()));
   const hasAnyVisibleComment = () =>
     showComment() && displayColumns().some((entry) => Boolean(entry.col.comment?.trim()));
 
@@ -547,7 +550,7 @@ export function DataGrid(props: DataGridProps) {
         datasetRev={props.datasetRev ?? 0}
         editable={Boolean(props.editable && props.datasetId != null)}
         rowHeight={26}
-        headerHeight={hasAnyVisibleComment() ? 36 : 28}
+        headerHeight={hasAnyVisibleType() || hasAnyVisibleComment() ? 38 : 28}
         fontSize={fontSize()}
         stripe
         rowHeader
@@ -595,6 +598,13 @@ export function DataGrid(props: DataGridProps) {
           const sortInfo = sortLookup().get(header.key);
           const typeVis = classifyColumnType(col?.dataType ?? "");
           const commentText = col?.comment?.trim() || "";
+          const typeText = col?.dataType?.trim() || "";
+          const secondaryText = (() => {
+            if (showType() && typeText) {
+              return showComment() && commentText ? `${typeText}  ${commentText}` : typeText;
+            }
+            return showComment() && commentText ? commentText : "";
+          })();
           const flags = [
             col?.primaryKey ? "PK" : null,
             !col?.primaryKey && col?.foreignKey ? "FK" : null,
@@ -660,10 +670,22 @@ export function DataGrid(props: DataGridProps) {
                   )}
                 </If>
               </View>
-              <If when={showComment() && Boolean(commentText)}>
-                <Text class="truncate text-[10px] font-normal text-muted-foreground">
-                  {commentText}
-                </Text>
+              <If when={Boolean(secondaryText)}>
+                <If
+                  when={showType() && Boolean(typeText)}
+                  else={
+                    <Text class="truncate text-[10px] font-normal text-muted-foreground">
+                      {secondaryText}
+                    </Text>
+                  }
+                >
+                  <View class="flex-row items-center gap-1 overflow-hidden">
+                    <Icon name={typeVis.icon} size={10} class={typeVis.textClass} />
+                    <Text class={`truncate font-mono text-[10px] ${typeVis.textClass}`}>
+                      {secondaryText}
+                    </Text>
+                  </View>
+                </If>
               </If>
             </View>
           );
@@ -765,6 +787,7 @@ export function DataGrid(props: DataGridProps) {
               x: ev.x,
               y: ev.y,
               columnName: colName,
+              showType: showType(),
               showComment: showComment(),
               frozen: frozen.has(colName),
               anyFrozen: frozen.size > 0,
@@ -778,6 +801,7 @@ export function DataGrid(props: DataGridProps) {
               onCopyFieldName: () => {
                 void Clipboard.writeText(colName);
               },
+              onToggleShowType: () => showType.update((v) => !v),
               onToggleShowComment: () => showComment.update((v) => !v),
               onHideColumn: () => {
                 if (disp.length <= 1) return;

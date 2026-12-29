@@ -401,6 +401,10 @@ export function QueryEditorBar(props: QueryEditorBarProps) {
                 shortcut={runCurrentShortcut()}
                 onSelect={props.onRunCurrent}
               />
+              <DropdownMenuItem
+                label={t("query.explain")}
+                onSelect={props.onExplain}
+              />
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 label={t("query.add_to_queries")}
