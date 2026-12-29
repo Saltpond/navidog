@@ -269,7 +269,7 @@ export function TableFilterBar(props: TableFilterBarProps) {
                   {/* Raw SQL row: single-line SQL CodeEditor with syntax highlighting & autocomplete */}
                   <If when={rawMode()}>
                     <View
-                      class={`h-6 min-w-0 flex-1 justify-center overflow-hidden rounded-[7px] border border-border bg-card px-1.5 transition-colors duration-120 focus-within:border-primary ${
+                      class={`h-6 min-w-0 flex-1 justify-center overflow-hidden rounded-[7px] border border-border bg-card transition-colors duration-120 focus-within:border-primary ${
                         row().enabled ? "" : "opacity-55"
                       }`}
                       style={{ borderCurve: "continuous" }}
@@ -297,6 +297,7 @@ export function TableFilterBar(props: TableFilterBarProps) {
                         completionTriggerCharacters={["."]}
                         accessibilityLabel={t("grid.filter_pattern_placeholder")}
                         class="h-[22px] flex-1 bg-transparent"
+                        classes={{ content: "px-2 py-0" }}
                         onFocus={() => props.onActiveRowChange(row().id)}
                         onChange={({ value }) => {
                           props.onActiveRowChange(row().id);

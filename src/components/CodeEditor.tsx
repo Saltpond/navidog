@@ -40,6 +40,7 @@ export function CodeEditor(props: CodeEditorProps) {
   });
   const isSql = () => (props.language ?? "").toLowerCase() === "sql";
   const highlightSql = createSqlHighlighter();
+  const isSingleLine = () => rest.maxRows === 1;
 
   const effectiveText = () => (props.value !== undefined ? (props.value ?? "") : localText());
 
@@ -79,7 +80,7 @@ export function CodeEditor(props: CodeEditorProps) {
         gutter: "bg-background pl-2 pr-2 text-muted-foreground/65",
         lineNumber: "text-[11px] text-muted-foreground/65",
         activeLineNumber: "text-foreground/75",
-        content: "pl-1.5 pr-2 py-1.5",
+        content: isSingleLine() ? "px-1 py-0" : "pl-1.5 pr-2 py-1.5",
         activeLine: "bg-accent/25",
         selection: "bg-selection text-foreground",
         ...own.classes,
