@@ -18,7 +18,6 @@ import {
   NavTree,
   Popover,
   SearchInput,
-  Spinner,
 } from "../../components";
 import { settings, updateSettings } from "../../stores/settings";
 import { showContextMenu } from "../../lib/contextMenu";
@@ -405,11 +404,6 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
     }
   };
 
-  const isLoadingDbs = () => {
-    const conn = currentConn();
-    return Boolean(conn && loadingScopes()[`dbs:${conn.id}`]);
-  };
-
   const renderNoActiveConnection = () => (
     <View testID="navigator" class="flex-1 items-center justify-center gap-3 px-4 py-8">
       <Icon name="database" size={24} tone="muted-foreground" />
@@ -566,11 +560,6 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
               class="w-[100px] shrink-0 border-r border-hairline bg-foreground/[0.03]"
             >
               <Scroll class="flex-1" contentClass="items-center gap-1.5 px-1.5 py-2">
-                <If when={isLoadingDbs()}>
-                  <View class="py-2">
-                    <Spinner size={12} tone="primary" />
-                  </View>
-                </If>
                 {session.openedDatabases().map((opened) => {
                   const entryConn = getConnectionById(opened.connectionId);
                   const isSelectedDb = () =>

@@ -57,6 +57,7 @@ Every screen's state transitions are verified in both light and dark appearance:
 
 - **AppShell & TitleBar**:
   - Liquid Glass pill cluster hover/active wash (`120ms`).
+  - Connection status pill left-to-right marquee light sweep & luminous bottom comet rail (`StatusPillSweep`, `1150ms` cycle with `850ms` minimum visible sweep, `140ms` fade-in / `240ms` fade-out, static tinted highlight under `reduceMotion()`) while connecting or refreshing metadata.
   - Sidebar (`Cmd+1`) & Inspector (`Cmd+2`) split-pane toggle (`180ms`).
   - Tab active highlight and snug close button hover (`120ms`).
   - Unsaved-tab close confirmation reuses the dialog fade (`160ms`). Cancel leaves the tab; Discard removes it with the existing tab-close layout change.

@@ -10,6 +10,7 @@
 
 ### ⚡ Improvements
 
+- Replace the left opened-database rail loading spinner with a Liquid Glass left-to-right marquee light sweep and luminous bottom comet animation on the top connection status pill while connecting or refreshing.
 - Streamline the Connection Manager window by removing inline row Edit/Connect buttons and bottom left-rail actions, and refresh the empty workspace canvas with a light three-color Navidog illustration and a borderless, background-free shortcuts list.
 - Polish the Table Viewer Structure mode, sidebar, and Details inspector to align with TablePlus: unify Data/Structure row selection tint, add Up/Down keyboard row navigation, expand Structure grid to all 11 schema columns with native dropdown menus and per-cell/Details dirty highlighting, support `Cmd/Ctrl+Z` step undo and `Cmd/Ctrl+S` commit for both Data and Structure edits, show full table+index DDL and split Triggers popovers from the bottom bar, allow inline editing of table comments in Details with dirty highlighting, and align the left sidebar chrome and footer height.
 - Remove the legacy Objects home tab, redesign the Indexes tab to match the Structure spreadsheet grid, unify modal dialogs into a clean borderless TablePlus-style sheet, streamline sidebar and Table Viewer bottom bar chrome, and add VS Code-style italic preview tabs on single-click in the sidebar (replaced on next single-click and pinned on double-click of the table or tab title).

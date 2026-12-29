@@ -2070,6 +2070,69 @@ test("single-clicking sidebar tables opens a replaceable italic preview tab unti
   }
 });
 
+test("TitleBar status pill shows marquee sweep on refresh and clears after settling", async () => {
+  const { unlink } = await import("fs/promises");
+  const dbPath = `/tmp/navidog-sweep-test-${Date.now()}.sqlite`;
+  const connId = `test-sweep-${Date.now()}`;
+
+  nativeApi.saveConnection({
+    id: connId,
+    name: "Sweep SQLite Test",
+    dialect: "sqlite",
+    groupId: null,
+    color: "blue",
+    host: "",
+    port: 0,
+    username: "",
+    database: "main",
+    sqlitePath: dbPath,
+    savePassword: false,
+    connectTimeoutSecs: 10,
+    readTimeoutSecs: 30,
+    charset: null,
+    extraParams: {},
+    ssl: { enabled: false, mode: "disable", caCertPath: null, clientCertPath: null, clientKeyPath: null },
+    ssh: { enabled: false, host: "", port: 22, username: "", authMethod: "password", privateKeyPath: null, saveSecret: false },
+    notes: null,
+    aiPolicy: "full",
+    aiRules: null,
+    readOnly: false,
+    isProduction: false,
+    safeMode: "silent",
+    redis: { mode: "standalone", db: 0, sentinelMasterName: null, nodes: [], keySeparator: ":" },
+  });
+
+  try {
+    await nativeApi.connect(connId);
+    const app = await open("./App.tsx", { width: 1280, height: 800, platform: "macos" });
+    await app.waitUntil(() => app.windowIds().includes("connection-manager"));
+    await app.waitFor("Sweep SQLite Test");
+    await app.press(`id:conn-manager-row-${connId}`);
+    await app.press(`id:conn-manager-row-${connId}`);
+    await app.waitUntil(() => app.windowIds().includes("main"));
+    await app.waitFor("id:titlebar-status-pill");
+    await app.waitFor("id:titlebar-refresh-btn");
+
+    await app.waitUntil(() => app.layout("id:titlebar-status-sweep") === null, { timeout: 3000 });
+
+    await app.press("id:titlebar-refresh-btn");
+    await app.waitFor("id:titlebar-status-sweep");
+
+    await app.waitUntil(() => app.layout("id:titlebar-status-sweep") === null, { timeout: 3000 });
+
+    await app.press("id:titlebar-status-pill");
+    await app.waitFor("id:connection-info-popover");
+  } finally {
+    nativeApi.disconnect(connId);
+    nativeApi.deleteConnection(connId);
+    try {
+      await unlink(dbPath);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+});
+
 
 
 

@@ -11,6 +11,7 @@ import {
   RefreshButton,
   Select,
   Separator,
+  StatusPillSweep,
 } from "../../components";
 import type { SafeMode } from "../../lib/native";
 import {
@@ -22,9 +23,11 @@ import {
 import { getTabStagedChanges } from "../../stores/activeChanges";
 import {
   connectedStatus,
+  connectingIds,
   connectToConnection,
   disconnectConnection,
   getConnectionById,
+  loadingScopes,
   openEditConnectionDialog,
   openQueryTabForConnection,
   openRedisBrowserTab,
@@ -59,12 +62,37 @@ import { parseRedisDbIndex } from "../redis/redisUtils";
 const CLUSTER_RADIUS = 16;
 const CLUSTER_INSET = 2;
 
-const PILL_TINTS: Record<string, { bg: string; border: string }> = {
-  red: { bg: "rgba(255, 59, 48, 0.16)", border: "rgba(255, 59, 48, 0.32)" },
-  amber: { bg: "rgba(255, 149, 0, 0.16)", border: "rgba(255, 149, 0, 0.32)" },
-  green: { bg: "rgba(52, 199, 89, 0.16)", border: "rgba(52, 199, 89, 0.32)" },
-  blue: { bg: "rgba(0, 122, 255, 0.15)", border: "rgba(0, 122, 255, 0.30)" },
-  purple: { bg: "rgba(175, 82, 222, 0.15)", border: "rgba(175, 82, 222, 0.30)" },
+const PILL_TINTS: Record<string, { bg: string; border: string; activeBorder: string; accent: string }> = {
+  red: {
+    bg: "rgba(255, 59, 48, 0.16)",
+    border: "rgba(255, 59, 48, 0.32)",
+    activeBorder: "rgba(255, 59, 48, 0.58)",
+    accent: "#FF3B30",
+  },
+  amber: {
+    bg: "rgba(255, 149, 0, 0.16)",
+    border: "rgba(255, 149, 0, 0.32)",
+    activeBorder: "rgba(255, 149, 0, 0.58)",
+    accent: "#FF9500",
+  },
+  green: {
+    bg: "rgba(52, 199, 89, 0.16)",
+    border: "rgba(52, 199, 89, 0.32)",
+    activeBorder: "rgba(52, 199, 89, 0.58)",
+    accent: "#34C759",
+  },
+  blue: {
+    bg: "rgba(0, 122, 255, 0.15)",
+    border: "rgba(0, 122, 255, 0.30)",
+    activeBorder: "rgba(0, 122, 255, 0.56)",
+    accent: "#007AFF",
+  },
+  purple: {
+    bg: "rgba(175, 82, 222, 0.15)",
+    border: "rgba(175, 82, 222, 0.30)",
+    activeBorder: "rgba(175, 82, 222, 0.56)",
+    accent: "#AF52DE",
+  },
 };
 
 const CONNECTION_SWATCHES: Array<{ id: string; hex: string }> = [
@@ -138,6 +166,25 @@ export function TitleBar(props: { session?: WorkspaceSession } = {}) {
   };
   const isLiveConn = () => Boolean(activeStatus());
   const isRedisActive = () => activeConn()?.dialect === "redis";
+  const isActiveConnectionBusy = () => {
+    const connectionId = session.activeConnectionId();
+    if (!connectionId) return false;
+    if (connectingIds()[connectionId]) return true;
+    const scopes = loadingScopes();
+    if (scopes[`dbs:${connectionId}`]) return true;
+    const schemaPrefix = `schemas:${connectionId}:`;
+    const objectPrefix = `objs:${connectionId}:`;
+    for (const scopeKey of Object.keys(scopes)) {
+      if (
+        scopes[scopeKey] &&
+        (scopeKey.startsWith(schemaPrefix) || scopeKey.startsWith(objectPrefix))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const isStatusPillLoading = () => refreshing() || reconnecting() || isActiveConnectionBusy();
   const activeRedisDb = () => parseRedisDbIndex(session.activeDatabase(), activeConn()?.redis?.db ?? 0);
   const activeSafeMode = () => effectiveSafeMode(activeConn());
   const activeTab = () => {
@@ -218,24 +265,28 @@ export function TitleBar(props: { session?: WorkspaceSession } = {}) {
     openEditConnectionDialog(c.id);
   };
 
-  const handleToolbarRefresh = () => {
+  const handleToolbarRefresh = async () => {
     refreshing.set(true);
     try {
       const tab = activeTab();
       if (tab?.kind === "table" || tab?.kind === "table-designer") {
         triggerActiveRefresh();
       }
-      const c = activeConn();
-      const db = session.activeDatabase() ?? c?.database ?? null;
-      if (c && isLiveConn()) {
-        void refreshDatabases(c.id);
-        if (db && c.dialect !== "redis") {
-          const sc = c.dialect === "postgres" ? session.activeSchema() ?? "public" : null;
-          void refreshAllObjects(c.id, db, sc);
+      const conn = activeConn();
+      const db = session.activeDatabase() ?? conn?.database ?? null;
+      const tasks: Promise<void>[] = [];
+      if (conn && isLiveConn()) {
+        tasks.push(refreshDatabases(conn.id));
+        if (db && conn.dialect !== "redis") {
+          const schema = conn.dialect === "postgres" ? session.activeSchema() ?? "public" : null;
+          tasks.push(refreshAllObjects(conn.id, db, schema));
         }
       }
+      if (tasks.length > 0) {
+        await Promise.all(tasks);
+      }
     } finally {
-      setTimeout(() => refreshing.set(false), 400);
+      refreshing.set(false);
     }
   };
 
@@ -587,14 +638,27 @@ export function TitleBar(props: { session?: WorkspaceSession } = {}) {
                   tooltip={
                     <AppTooltip text={centerPillText() ?? t("connection_info.title")} />
                   }
-                  class="h-8 w-full justify-start border border-border/60 bg-secondary/70 px-3 hover:bg-accent/70"
+                  class={`relative h-8 w-full justify-start overflow-hidden border bg-secondary/70 px-3 hover:bg-accent/70 ${
+                    isStatusPillLoading() ? "border-primary/55" : "border-border/60"
+                  }`}
                   style={{
                     ...clusterStyle,
                     ...(pillTint()
-                      ? { backgroundColor: pillTint()!.bg, borderColor: pillTint()!.border }
+                      ? {
+                          backgroundColor: pillTint()!.bg,
+                          borderColor: isStatusPillLoading()
+                            ? pillTint()!.activeBorder
+                            : pillTint()!.border,
+                        }
                       : {}),
                   }}
                 >
+                  <StatusPillSweep
+                    testID="titlebar-status-sweep"
+                    active={isStatusPillLoading()}
+                    tintHex={pillTint()?.accent ?? null}
+                    radius={CLUSTER_RADIUS - 1}
+                  />
                   <Text class="flex-1 truncate font-mono text-[11.5px] font-medium text-foreground">
                     {centerPillText()}
                   </Text>
@@ -766,12 +830,13 @@ export function TitleBar(props: { session?: WorkspaceSession } = {}) {
           style={clusterStyle}
         >
           <RefreshButton
-            loading={refreshing()}
+            testID="titlebar-refresh-btn"
+            loading={isStatusPillLoading()}
             size="sm"
             disabled={!isLiveConn()}
             accessibilityLabel={t("common.refresh")}
             tooltip={`${t("common.refresh")} (${shortcutLabel(SHORTCUTS.runQuery)})`}
-            onPress={handleToolbarRefresh}
+            onPress={() => void handleToolbarRefresh()}
           />
           <IconButton
             testID="titlebar-command-logger-btn"

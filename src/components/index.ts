@@ -65,6 +65,12 @@ export {
   type RefreshButtonProps,
   type SpinnerProps,
 } from "./Spinner";
+export {
+  MIN_SWEEP_MS,
+  SWEEP_CYCLE_MS,
+  StatusPillSweep,
+  type StatusPillSweepProps,
+} from "./StatusPillSweep";
 export { NavTree, type NavTreeProps } from "./Tree";
 export { CodeEditor, type CodeEditorProps } from "./CodeEditor";
 export { DockWorkspace, type DockWorkspaceProps } from "./DockWorkspace";
