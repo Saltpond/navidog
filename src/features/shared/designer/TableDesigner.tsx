@@ -59,6 +59,8 @@ export interface TableDesignerProps {
   tab: WorkspaceTab;
   /** When rendered inline inside TableViewer's Structure mode, keep the parent tab title intact. */
   embedded?: boolean;
+  /** False while an embedded designer stays mounted behind Data mode to preserve its draft. */
+  active?: boolean;
   /** Controlled section when embedded inside TableViewer (Structure / Index / Triggers / DDL / Checks). */
   section?: DesignerSection;
   /** Registers imperative actions (`+ Column`, `+ Index`) for the TablePlus bottom bar. */
@@ -184,6 +186,7 @@ export function TableDesigner(props: TableDesignerProps) {
   });
 
   effect(() => {
+    if (props.active === false) return;
     const plan = diffPlan();
     const c = conn();
     if (!c) return;
@@ -272,16 +275,17 @@ export function TableDesigner(props: TableDesignerProps) {
     successMsg.set(null);
   };
 
-  effect(() =>
-    registerTabActionHandlers(props.tab.id, {
+  effect(() => {
+    if (props.embedded) return;
+    return registerTabActionHandlers(props.tab.id, {
       onSaveOrApply: () => void applyDraft(),
       onUndo: () => undoDraft(),
       onRefresh: () => {
         const name = beforeMeta()?.name ?? props.tab.objectName;
         if (name) void loadExisting(name);
       },
-    }),
-  );
+    });
+  });
 
   const updateColumn = (idx: number, patch: Partial<ColumnDraft>) => {
     mutateDraft((d) => {

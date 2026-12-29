@@ -17,7 +17,7 @@ import {
   refreshAllObjects,
 } from "../../../stores/connections";
 import {
-  detailsContext,
+  getDetailsContext,
   type DataRowDetailsContext,
   type IndexItemDetailsContext,
   type StructureColumnDetailsContext,
@@ -293,7 +293,18 @@ function StructureColumnDetails(props: { ctx: StructureColumnDetailsContext; que
             placeholder="NULL"
             accessibilityLabel="column_default"
             class={fieldDirty(diff().defaultValue) ? DIRTY_INPUT_CLS : ""}
-            onChange={(val) => props.ctx.onPatch({ defaultValue: val || null })}
+            onChange={(val) => {
+              const nextDefault = val || null;
+              if (props.ctx.dialect === "postgres" && nextDefault !== null) {
+                props.ctx.onPatch({
+                  defaultValue: nextDefault,
+                  identityKind: null,
+                  autoIncrement: false,
+                });
+              } else {
+                props.ctx.onPatch({ defaultValue: nextDefault });
+              }
+            }}
           />
         </DetailField>
       </If>
@@ -496,7 +507,14 @@ function ObjectDetails(props: { query: string; windowId: string }) {
     const cur = target();
     const c = conn();
     if (!cur?.metadata || !c || !commentDirty()) return;
-    const statements = buildCommentStatements();
+    // Capture the exact metadata, target key, and comment text approved in Safe Mode
+    // so concurrent edits or selection changes during await cannot corrupt state.
+    const metaSnapshot = cur.metadata;
+    const commentSnapshot = currentComment() || null;
+    const keySnapshot = targetKey();
+    const nextDraft = metadataToDraft(metaSnapshot);
+    nextDraft.comment = commentSnapshot;
+    const statements = nativeApi.diffTable(metaSnapshot, nextDraft).statements;
     if (statements.length === 0) return;
     const allowed = await guardWriteAction({
       connection: c,
@@ -509,31 +527,33 @@ function ObjectDetails(props: { query: string; windowId: string }) {
     savingComment.set(true);
     commentError.set(null);
     try {
-      const nextDraft = metadataToDraft(cur.metadata);
-      nextDraft.comment = currentComment() || null;
       await nativeApi.applyTableDraft(
         c.id,
-        cur.metadata,
+        metaSnapshot,
         nextDraft,
         cur.database ?? c.database ?? null,
       );
-      commentDraft.set(null);
-      await inspectObject(
-        cur.connectionId,
-        cur.database,
-        cur.schema,
-        "table",
-        cur.name,
-        cur.summary ? { ...cur.summary, comment: nextDraft.comment } : undefined,
-        true,
-      );
+      if (targetKey() === keySnapshot) {
+        commentDraft.set(null);
+        await inspectObject(
+          cur.connectionId,
+          cur.database,
+          cur.schema,
+          "table",
+          cur.name,
+          cur.summary ? { ...cur.summary, comment: nextDraft.comment } : undefined,
+          true,
+        );
+      }
       await refreshAllObjects(
         cur.connectionId,
         cur.database ?? c.database ?? null,
         cur.schema ?? null,
       );
     } catch (err) {
-      commentError.set(err instanceof Error ? err.message : String(err));
+      if (targetKey() === keySnapshot) {
+        commentError.set(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       savingComment.set(false);
     }
@@ -643,7 +663,7 @@ function ObjectDetails(props: { query: string; windowId: string }) {
 export function InspectorPanel(props?: { windowId?: string }) {
   const windowId = props?.windowId ?? "main";
   const search = signal("");
-  const ctx = () => detailsContext();
+  const ctx = () => getDetailsContext(windowId);
   const hasAnyTarget = () => Boolean(ctx() || inspectorTarget());
 
   return (

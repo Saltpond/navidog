@@ -1112,6 +1112,7 @@ connection_info:
   title: Connection Info
   server: Server
   host: Host
+  local_file: Local File
   driver: Driver
   db: DB
   user: User

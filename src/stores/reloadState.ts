@@ -76,6 +76,25 @@ function serializeSession(session: WorkspaceSession): SerializedWorkspaceSession
   };
 }
 
+function collectCenterPanels(node: DockAreaLayout["center"]): string[] {
+  if (node.type === "tabs") return node.panels;
+  return node.children.flatMap(collectCenterPanels);
+}
+
+function appendMissingPanels(node: DockAreaLayout["center"], missing: string[]): DockAreaLayout["center"] {
+  if (missing.length === 0) return node;
+  if (node.type === "tabs") {
+    return { ...node, panels: [...node.panels, ...missing] };
+  }
+  if (node.children.length === 0) {
+    return { ...node, children: [{ type: "tabs", id: 2, panels: missing, activeIndex: 0 }] };
+  }
+  return {
+    ...node,
+    children: [appendMissingPanels(node.children[0]!, missing), ...node.children.slice(1)],
+  };
+}
+
 function applySerializedSession(
   session: WorkspaceSession,
   data: SerializedWorkspaceSession,
@@ -91,10 +110,20 @@ function applySerializedSession(
   session.activeConnectionId.set(data.activeConnectionId ?? null);
   session.activeDatabase.set(data.activeDatabase ?? null);
   session.activeSchema.set(data.activeSchema ?? null);
+  const restoredTabs =
+    data.tabsById && typeof data.tabsById === "object" ? data.tabsById : {};
   if (data.dockLayout && typeof data.dockLayout === "object") {
-    session.dockLayout.set(data.dockLayout);
+    // Re-insert any previously detached tabs that exist in `tabsById` but are absent
+    // from `center`, so they remain reachable after an in-process reload.
+    const inCenter = new Set(collectCenterPanels(data.dockLayout.center));
+    const missing = Object.keys(restoredTabs).filter((id) => !inCenter.has(id));
+    session.dockLayout.set(
+      missing.length > 0
+        ? { ...data.dockLayout, center: appendMissingPanels(data.dockLayout.center, missing) }
+        : data.dockLayout,
+    );
   }
-  session.tabsById.set(data.tabsById && typeof data.tabsById === "object" ? data.tabsById : {});
+  session.tabsById.set(restoredTabs);
   session.activeTabId.set(data.activeTabId ?? null);
 }
 

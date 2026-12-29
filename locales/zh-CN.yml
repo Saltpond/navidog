@@ -1112,6 +1112,7 @@ connection_info:
   title: 连接信息
   server: 服务器
   host: 主机
+  local_file: 本地文件
   driver: 驱动
   db: 数据库
   user: 用户

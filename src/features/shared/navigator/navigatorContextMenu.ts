@@ -37,6 +37,7 @@ import {
 } from "../../../stores/connections";
 import { openNewConnectionDialog } from "../../../stores/workspace";
 import { openCreateDatabaseDialog, openCreateSchemaDialog } from "../maintenance/MaintenanceView";
+import { guardWriteAction } from "../../../stores/safeMode";
 import { parseRedisDbIndex } from "../redis/redisUtils";
 import type { NodeMeta, PendingConfirmAction } from "./navigatorTypes";
 
@@ -246,8 +247,8 @@ export function showNavigatorContextMenu(
   if ((meta.type === "database" || meta.type === "schema") && meta.connectionId) {
     const cid = meta.connectionId;
     const db = meta.database ?? null;
-    const sc = meta.schema ?? meta.database ?? null;
     const cfg = getConnectionById(cid);
+    const sc = cfg?.dialect === "postgres" ? (meta.schema ?? null) : null;
     if (cfg?.dialect === "redis") {
       const dbIdx = parseRedisDbIndex(db, 0);
       showContextMenu(
@@ -266,6 +267,13 @@ export function showNavigatorContextMenu(
                     body: t("redis.flush_db_confirm", { db: db ?? `db${dbIdx}` }),
                     confirmLabel: t("redis.flush_db"),
                     run: async () => {
+                      const allowed = await guardWriteAction({
+                        connection: cfg,
+                        actionLabel: `FLUSHDB db${dbIdx}`,
+                        sqlStatements: [`FLUSHDB /* db${dbIdx} */`],
+                        riskLevel: "destructive",
+                      });
+                      if (!allowed) return;
                       await nativeApi.redisFlushDb(cid, dbIdx);
                       invalidateRedisDb(cid, dbIdx);
                       await refreshDatabases(cid);
@@ -311,7 +319,8 @@ export function showNavigatorContextMenu(
   if (meta.type === "category" && meta.connectionId && meta.kind) {
     const cid = meta.connectionId;
     const db = meta.database ?? null;
-    const sc = meta.schema ?? meta.database ?? null;
+    const cfg = getConnectionById(cid);
+    const sc = cfg?.dialect === "postgres" ? (meta.schema ?? null) : null;
     const kind = meta.kind;
     showContextMenu(
       [
@@ -384,7 +393,8 @@ export function showNavigatorContextMenu(
   if (meta.type === "object" && meta.connectionId && meta.kind) {
     const cid = meta.connectionId;
     const db = meta.database ?? null;
-    const sc = meta.schema ?? meta.database ?? null;
+    const cfg = getConnectionById(cid);
+    const sc = cfg?.dialect === "postgres" ? (meta.schema ?? null) : null;
     const kind = meta.kind;
     const name = meta.name;
     const isTableOrView = kind === "table" || kind === "view";
@@ -440,6 +450,13 @@ export function showNavigatorContextMenu(
                   body: t("objects.confirm_truncate_body", { name }),
                   confirmLabel: t("navigator.action_truncate_table"),
                   run: async () => {
+                    const allowed = await guardWriteAction({
+                      connection: cfg,
+                      actionLabel: `TRUNCATE ${name}`,
+                      sqlStatements: [`TRUNCATE TABLE ${name};`],
+                      riskLevel: "destructive",
+                    });
+                    if (!allowed) return;
                     await nativeApi.truncateTable(cid, name, db, sc);
                     await refreshAllObjects(cid, db, sc);
                   },
@@ -456,6 +473,13 @@ export function showNavigatorContextMenu(
                   body: t("objects.confirm_truncate_body", { name }),
                   confirmLabel: t("ctx.empty_table"),
                   run: async () => {
+                    const allowed = await guardWriteAction({
+                      connection: cfg,
+                      actionLabel: `DELETE FROM ${name}`,
+                      sqlStatements: [`DELETE FROM ${name};`],
+                      riskLevel: "destructive",
+                    });
+                    if (!allowed) return;
                     await nativeApi.emptyTable(cid, name, db, sc);
                     await refreshAllObjects(cid, db, sc);
                   },
@@ -472,6 +496,13 @@ export function showNavigatorContextMenu(
               body: t("objects.confirm_drop_body", { kind, name }),
               confirmLabel: t("common.delete"),
               run: async () => {
+                const allowed = await guardWriteAction({
+                  connection: cfg,
+                  actionLabel: `DROP ${kind.toUpperCase()} ${name}`,
+                  sqlStatements: [`DROP ${kind.toUpperCase()} ${name};`],
+                  riskLevel: "destructive",
+                });
+                if (!allowed) return;
                 await nativeApi.dropObject(cid, kind, name, db, sc);
                 await refreshAllObjects(cid, db, sc);
               },

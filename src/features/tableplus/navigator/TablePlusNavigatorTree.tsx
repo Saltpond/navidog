@@ -494,16 +494,23 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
           <BaseButton
             onPress={() => {
               if (!conn) return;
-              openTabInSession(session, {
-                id: `query-hist-${Date.now()}`,
-                kind: "query",
-                title: t("query.tab_title"),
-                connectionId: conn.id,
-                database: entry.database ?? db ?? undefined,
-                initialSql: entry.sql,
-                isDefaultQuery: false,
-                dirty: false,
-              });
+              const targetDb = entry.database ?? db ?? undefined;
+              const openHistTab = () =>
+                openTabInSession(session, {
+                  id: `query-hist-${Date.now()}`,
+                  kind: "query",
+                  title: t("query.tab_title"),
+                  connectionId: conn.id,
+                  database: targetDb,
+                  initialSql: entry.sql,
+                  isDefaultQuery: false,
+                  dirty: false,
+                });
+              if (targetDb && targetDb !== db) {
+                void openDatabaseInSession(session, conn.id, targetDb).then(openHistTab);
+              } else {
+                openHistTab();
+              }
             }}
             class="gap-1 rounded-md border border-transparent px-2 py-1.5 hover:border-hairline hover:bg-foreground/8"
           >
@@ -532,8 +539,9 @@ export function NavigatorTree(props: { session?: WorkspaceSession } = {}) {
           return (
             <BaseButton
               onPress={() => {
-                session.activeDatabase.set(item.name);
-                openRedisBrowserTab(conn.id, parseRedisDbIndex(item.name));
+                void openDatabaseInSession(session, conn.id, item.name).then(() => {
+                  openRedisBrowserTab(conn.id, parseRedisDbIndex(item.name));
+                });
               }}
               class={`flex-row items-center justify-between rounded-md px-2 py-1.5 ${
                 active() ? "bg-foreground/14" : "hover:bg-foreground/8"

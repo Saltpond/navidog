@@ -19,6 +19,7 @@ import {
 } from "../stores/workspace";
 import {
   closeTabInSession,
+  cycleTabInSession,
   getFocusedWorkspaceSession,
   hasAnyOpenWorkspaceWindow,
   toggleInspectorInSession,
@@ -211,8 +212,8 @@ export function bindGlobalShortcuts(): () => void {
         const cur = session.activeTabId();
         if (cur) closeTabInSession(session, cur);
       },
-      [SHORTCUTS.prevTab]: () => cycleWorkspaceTab(-1),
-      [SHORTCUTS.nextTab]: () => cycleWorkspaceTab(1),
+      [SHORTCUTS.prevTab]: () => cycleTabInSession(getFocusedWorkspaceSession(), -1),
+      [SHORTCUTS.nextTab]: () => cycleTabInSession(getFocusedWorkspaceSession(), 1),
       [SHORTCUTS.runQueryAlt]: () => triggerSecondaryRunOrApply(),
       [SHORTCUTS.runAll]: () => getFocusedTabHandlers()?.onRunAll?.(),
     },

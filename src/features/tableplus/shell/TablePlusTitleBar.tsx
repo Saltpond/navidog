@@ -718,7 +718,7 @@ export function TitleBar(props: { session?: WorkspaceSession } = {}) {
                         </Text>
                         <Text class="flex-1 truncate font-mono text-xs text-foreground">
                           {c().dialect === "sqlite"
-                            ? "Local File"
+                            ? t("connection_info.local_file")
                             : `${c().host}${c().port ? `:${c().port}` : ""}`}
                         </Text>
                       </View>

@@ -724,6 +724,18 @@ export function focusTabInSession(session: WorkspaceSession, tabId: string): voi
   }
 }
 
+export function cycleTabInSession(session: WorkspaceSession, delta: 1 | -1): void {
+  const ids = collectPanels(session.dockLayout().center).filter(
+    (id) => id !== "__navigator__" && id !== "__inspector__" && id !== "__ai__",
+  );
+  if (ids.length <= 1) return;
+  const current = session.activeTabId();
+  const idx = current ? ids.indexOf(current) : -1;
+  const baseIdx = idx >= 0 ? idx : 0;
+  const nextIdx = (baseIdx + delta + ids.length) % ids.length;
+  focusTabInSession(session, ids[nextIdx]!);
+}
+
 export function openTabInSession(session: WorkspaceSession, tab: WorkspaceTab): void {
   if (session.isMain) {
     globalOpenWorkspaceTab(tab);

@@ -812,9 +812,18 @@ async function refreshActiveSessionScopesForConnection(connectionId: string): Pr
 
     if (cfg.dialect === "postgres") {
       const requestedSchema = session.activeSchema() ?? openedForConn?.schema ?? null;
+      const capturedSeq = openDbSessionSeq.get(session.windowId) ?? 0;
       tasks.push(
         (async () => {
           await ensureSchemasLoaded(connectionId, db);
+          // Reject stale completion if the user switched database/connection during await.
+          if (
+            (openDbSessionSeq.get(session.windowId) ?? 0) !== capturedSeq ||
+            session.activeConnectionId() !== connectionId ||
+            session.activeDatabase() !== db
+          ) {
+            return;
+          }
           const schemas = schemasByConnDb()[`${connectionId}::${db}`] ?? [];
           const targetSchema =
             requestedSchema && schemas.some((s) => s.name === requestedSchema)
@@ -844,8 +853,9 @@ async function refreshActiveSessionScopesForConnection(connectionId: string): Pr
 }
 
 /**
- * Reconnects an existing connection in place without closing opened databases
- * or open workspace tabs, then refreshes database lists and active session objects.
+ * Reconnects an existing connection in place without closing opened databases,
+ * open workspace tabs, or unmounting active editors (keeping `connectedStatus`
+ * live until reconnect fails), then refreshes database lists and active objects.
  */
 export async function reconnectConnection(
   id: string,
@@ -861,14 +871,17 @@ export async function reconnectConnection(
     } catch {
       // ignore
     }
-    connectedStatus.update((m) => {
-      if (!(id in m)) return m;
-      const copy = { ...m };
-      delete copy[id];
-      return copy;
-    });
     dropConnectionCaches(id);
-    return await connectToConnection(id, undefined, undefined, options);
+    const ok = await connectToConnection(id, undefined, undefined, options);
+    if (!ok) {
+      connectedStatus.update((m) => {
+        if (!(id in m)) return m;
+        const copy = { ...m };
+        delete copy[id];
+        return copy;
+      });
+    }
+    return ok;
   } finally {
     connectingIds.update((m) => {
       if (!(id in m)) return m;
@@ -1113,26 +1126,37 @@ export async function refreshDatabases(
   }
 }
 
-/** Lazily loads PostgreSQL schemas for a database on first expand without redundant reloads. */
+const inFlightSchemaLoads = new Map<string, Promise<void>>();
+
+/** Lazily loads PostgreSQL schemas for a database on first expand, awaiting any in-flight load. */
 export async function ensureSchemasLoaded(connectionId: string, database: string): Promise<void> {
   const scKey = `${connectionId}::${database}`;
   if (loadedSchemaScopes.has(scKey)) return;
-  const loadKey = `schemas:${scKey}`;
-  if (loadingScopes()[loadKey]) return;
-  loadingScopes.update((m) => ({ ...m, [loadKey]: true }));
-  try {
-    const schemas = await nativeApi.listSchemas(connectionId, database);
-    schemasByConnDb.update((m) => ({ ...m, [scKey]: schemas }));
-    loadedSchemaScopes.add(scKey);
-  } catch {
-    // Keep previous schema list on transient error.
-  } finally {
-    loadingScopes.update((m) => {
-      const next = { ...m };
-      delete next[loadKey];
-      return next;
-    });
+  const existing = inFlightSchemaLoads.get(scKey);
+  if (existing) {
+    await existing;
+    return;
   }
+  const loadKey = `schemas:${scKey}`;
+  const promise = (async () => {
+    loadingScopes.update((m) => ({ ...m, [loadKey]: true }));
+    try {
+      const schemas = await nativeApi.listSchemas(connectionId, database);
+      schemasByConnDb.update((m) => ({ ...m, [scKey]: schemas }));
+      loadedSchemaScopes.add(scKey);
+    } catch {
+      // Keep previous schema list on transient error.
+    } finally {
+      inFlightSchemaLoads.delete(scKey);
+      loadingScopes.update((m) => {
+        const next = { ...m };
+        delete next[loadKey];
+        return next;
+      });
+    }
+  })();
+  inFlightSchemaLoads.set(scKey, promise);
+  await promise;
 }
 
 /** Lazily loads objects for a database/schema on first expand; subsequent re-expands use cache. */

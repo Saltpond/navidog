@@ -32,6 +32,7 @@ import {
 import {
   closeTabInSession,
   focusTabInSession,
+  focusedWorkspaceId,
   getFocusedWorkspaceSession,
   mainWorkspaceSession,
   pinTabInSession,
@@ -146,7 +147,9 @@ export function TablePlusAppShell(props: TablePlusAppShellSlots) {
     if (props.renderTabContent) {
       return props.renderTabContent(tab);
     }
-    return renderSharedDocumentTab(tab, (tableTab) => <TableViewer tab={tableTab} />);
+    return renderSharedDocumentTab(tab, (tableTab) => (
+      <TableViewer tab={tableTab} windowId={session.windowId} />
+    ));
   };
 
   const isMac = platform.os === "macos";
@@ -395,12 +398,14 @@ export function TablePlusAppShell(props: TablePlusAppShellSlots) {
       {/* Workspace overlays & detached tab windows */}
       <OpenConnectionPickerModal session={session} />
       <OpenDatabasePickerModal session={session} />
+      <If when={focusedWorkspaceId() === session.windowId}>
+        <CommandLoggerDialog />
+        <SafeModeDialog />
+      </If>
       {session.isMain && (
         <>
           <UnsavedTabCloseDialog />
           <CommandPalettes />
-          <CommandLoggerDialog />
-          <SafeModeDialog />
           <DetachedTabWindows tabIcon={tabIcon} renderTabBody={renderTabBody} />
           <CreateDbSchemaDialog />
         </>

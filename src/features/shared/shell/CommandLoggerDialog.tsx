@@ -110,7 +110,7 @@ export function CommandLoggerDialog() {
   const handleOpenInQuery = () => {
     const entry = selectedEntry();
     if (!entry) return;
-    openQueryTabForConnection(entry.connectionId, entry.database ?? undefined, undefined, entry.sql);
+    openQueryTabForConnection(entry.connectionId, entry.database ?? undefined, entry.sql);
     commandLoggerOpen.set(false);
   };
 

@@ -55,18 +55,50 @@ export type DetailsContext =
   | IndexItemDetailsContext;
 
 /**
- * Active context driving the right-hand TablePlus-style Details panel.
- * When `null`, the Details panel displays the selected Navigator object (`inspectorTarget`).
+ * Per-workspace active context driving each window's right-hand TablePlus-style Details panel.
+ * When `null`/`undefined` for a window, its Details panel displays `inspectorTarget`.
  */
-export const detailsContext = signal<DetailsContext | null>(null);
+const detailsContextByWindow = signal<Record<string, DetailsContext>>({});
 
-export function setDetailsContext(next: DetailsContext | null): void {
-  detailsContext.set(next);
+export function getDetailsContext(windowId = "main"): DetailsContext | null {
+  return detailsContextByWindow()[windowId] ?? null;
 }
 
-export function clearDetailsContextForTab(tabId: string): void {
-  const cur = detailsContext();
-  if (cur && cur.tabId === tabId) {
-    detailsContext.set(null);
-  }
+/** Backward-compatible accessor returning the main workspace window's Details context. */
+export function detailsContext(): DetailsContext | null {
+  return getDetailsContext("main");
+}
+
+export function setDetailsContext(next: DetailsContext | null, windowId = "main"): void {
+  detailsContextByWindow.update((prev) => {
+    if (!next) {
+      if (!(windowId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[windowId];
+      return copy;
+    }
+    return { ...prev, [windowId]: next };
+  });
+}
+
+export function clearDetailsContextForTab(tabId: string, windowId?: string): void {
+  detailsContextByWindow.update((prev) => {
+    if (windowId !== undefined) {
+      const cur = prev[windowId];
+      if (!cur || cur.tabId !== tabId) return prev;
+      const copy = { ...prev };
+      delete copy[windowId];
+      return copy;
+    }
+    let changed = false;
+    const copy: Record<string, DetailsContext> = {};
+    for (const [winId, ctx] of Object.entries(prev)) {
+      if (ctx.tabId === tabId) {
+        changed = true;
+      } else {
+        copy[winId] = ctx;
+      }
+    }
+    return changed ? copy : prev;
+  });
 }

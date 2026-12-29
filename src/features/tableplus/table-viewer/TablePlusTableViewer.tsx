@@ -125,7 +125,8 @@ function unregisterLiveTableDataset(tabId: string): void {
  * multi-column sorting, hybrid raw WHERE + visual filter wizard, staged transactional
  * editing with SQL preview, and on-demand JSON/Hex value drawer.
  */
-export function TableViewer(props: { tab: WorkspaceTab }) {
+export function TableViewer(props: { tab: WorkspaceTab; windowId?: string }) {
+  const windowId = props.windowId ?? "main";
   const conn = () => connections().find((c) => c.id === props.tab.connectionId);
   const tableName = () => props.tab.objectName ?? props.tab.title;
 
@@ -316,26 +317,40 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
     return "columns";
   };
 
+  const designerMounted = signal(false);
   effect(() => {
+    if (viewMode() !== "data" && !isView() && !designerMounted()) {
+      designerMounted.set(true);
+    }
+  });
+
+  effect(() => {
+    const visible = isWorkspaceTabVisible(props.tab.id);
+    if (!visible) {
+      clearDetailsContextForTab(props.tab.id, windowId);
+      return;
+    }
     if (viewMode() !== "data" && !isView()) return;
-    if (activeTabId() !== props.tab.id) return;
     const ds = pageData();
     const rowIdx = activeRowIndex();
     if (!ds || rowIdx == null || rowIdx < 0 || rowIdx >= currentRowCount()) return;
-    setDetailsContext({
-      kind: "data-row",
-      tabId: props.tab.id,
-      connectionId: props.tab.connectionId,
-      database: props.tab.database ?? conn()?.database ?? null,
-      schema: props.tab.schema ?? null,
-      tableName: tableName(),
-      datasetId: ds.datasetId,
-      rowIndex: rowIdx,
-      rev: datasetRev(),
-      editable: canEdit() && !loading(),
-      columns: ds.columns,
-      onMutated: applyMutationStats,
-    });
+    setDetailsContext(
+      {
+        kind: "data-row",
+        tabId: props.tab.id,
+        connectionId: props.tab.connectionId,
+        database: props.tab.database ?? conn()?.database ?? null,
+        schema: props.tab.schema ?? null,
+        tableName: tableName(),
+        datasetId: ds.datasetId,
+        rowIndex: rowIdx,
+        rev: datasetRev(),
+        editable: canEdit() && !loading(),
+        columns: ds.columns,
+        onMutated: applyMutationStats,
+      },
+      windowId,
+    );
   });
 
   effect(() => {
@@ -1028,17 +1043,24 @@ export function TableViewer(props: { tab: WorkspaceTab }) {
 
   return (
     <View class="min-w-0 flex-1 bg-background" testID="table-viewer">
-      <If when={viewMode() !== "data" && !isView()}>
-        <View class="min-h-0 flex-1">
+      <If when={designerMounted() && !isView()}>
+        <View class={viewMode() === "data" ? "hidden" : "min-h-0 flex-1"}>
           <TableDesigner
             tab={props.tab}
             embedded
+            active={viewMode() !== "data"}
             section={embeddedDesignerSection()}
             onRegisterHandle={(h) => {
               designerHandle = h;
             }}
             onStateChange={(st) => designerState.set(st)}
-            onStructureSaved={() => void loadPage()}
+            onStructureSaved={() => {
+              if (pendingChangeCount() === 0) {
+                void loadPage();
+              } else {
+                needsLoad = true;
+              }
+            }}
           />
         </View>
       </If>
